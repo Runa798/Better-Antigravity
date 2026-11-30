@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "better-antigravity-cli"
+version = "1.0.0"
+description = "Observability statusline, interactive session picker, safe terminal presets, and verified task continuity for Antigravity CLI"
+readme = "README.md"
+license = { text = "AGPL-3.0-or-later" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Runa798" },
+]
+keywords = ["antigravity", "cli", "statusline", "session-picker", "terminal", "developer-tools"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: POSIX :: Linux",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Utilities",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Runa798/Better-Antigravity"
+Repository = "https://github.com/Runa798/Better-Antigravity"
+Issues = "https://github.com/Runa798/Better-Antigravity/issues"
+
+[project.scripts]
+better-agy = "install:main"
+
+[tool.setuptools]
+py-modules = ["install"]
+packages = ["presets", "statusline", "resume", "skills"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+statusline = ["*.js", "*.py", "*.json", "LICENSE*"]
+resume = ["*.py", "bin/*"]
+skills = ["agy-sessions/*", "agy-task/*", "agy-task/references/*", "agy-task/scripts/*.py"]

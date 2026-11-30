@@ -1,0 +1,98 @@
+# Better Antigravity
+
+> Non-intrusive terminal harness for Google Antigravity CLI (`agy`): live statusline telemetry (`t/s`, cache hit rate, quotas), 4-tier session resume (`agyr`, `agyra`, `agyb`, `agy-sessions`), safe UI presets with field-level rollback, and verifiable long-task continuity (`/agy-task`). Licensed under AGPL-3.0-or-later (`statusline/statusline.js` bundled under MIT).
+
+## Repository Layout
+
+- `install.py` — Unified CLI engine (`better-agy`) for install, doctor, presets, task skill linking, config sync, and lossless uninstall.
+- `install.sh` — Bootstrap installer supporting `curl | bash` or local execution (defaults to `--preset inline-scroll --with-shell-wrapper`).
+- `pyproject.toml` — Python 3.10+ stdlib-only package metadata registering the `better-agy` console entry point.
+- `statusline/statusline.js` — Upstream `wassim-azi/agy-powerline` v2.0.1 MIT bundle (do not edit).
+- `statusline/metrics.py` — Read-only SQLite + protobuf throughput (`t/s`) and prompt cache hit (`%`) calculator.
+- `statusline/statusline.config.json` — Portable statusline template using `python3 -S ~/.agy-powerline/metrics.py`.
+- `resume/agy_session_filter.py` — 4-tier session classifier (`main`, `branch`, `subagent`, `headless`) and bilingual Raw TTY picker.
+- `resume/bin/` — CLI entry wrappers (`better-agy`, `agyr`, `agyra`, `agyb`, `agy-sessions`).
+- `presets/presets.py` — Safe preset definitions (`inline-scroll`, `readable-light`, `vim-power`, `fullscreen-mouse`), rolling `0600` backups, and field-level rollback.
+- `skills/agy-sessions/SKILL.md` — Agent instructions for querying/tagging native sessions read-only.
+- `skills/agy-task/SKILL.md` — Agent instructions for `/agy-task` verifiable task continuity.
+- `skills/agy-task/references/commands.md` — JSON payload examples for `agy_task.py`.
+- `skills/agy-task/scripts/agy_task.py` — Optimistic-locked task ledger and SHA-256 check evidence verifier.
+- `tests/` — Standard-library `unittest` suite (`test_*.py`, including `test_zero_private_imprints.py`).
+
+## Quick Install & Verification Commands
+
+```bash
+# 1. Clone and install (recommended default: inline scrollback + 0ms agy resume wrapper)
+git clone https://github.com/Runa798/Better-Antigravity.git
+cd Better-Antigravity
+python3 install.py install --preset inline-scroll --with-shell-wrapper
+
+# Or minimal install without presets or shell wrapper
+python3 install.py install
+
+# 2. If ~/.local/bin was not previously on PATH, reload shell first:
+#    export PATH="$HOME/.local/bin:$PATH"   (or source ~/.bashrc / ~/.zshrc)
+# 3. Verify installation health (human-readable or JSON with top-level "complete": bool)
+better-agy doctor
+better-agy doctor --json
+```
+
+## Presets Reference
+
+| Preset | Purpose | Keys Modified in `settings.json` |
+| --- | --- | --- |
+| `inline-scroll` | Default recommended: native terminal scrollback + instant message queue | `altScreenMode="never"`, `clearScrollbackOnResize=false`, `pickerGrouping="grouped"`, `queuedMessages="send-immediately"`, `notifications=true` |
+| `readable-light` | High-contrast colorblind-friendly light scheme | `inline-scroll` keys + `colorScheme="colorblind-friendly light"`, `runningLightSpeed="slow"` (add `--sync-statusline-theme` for `colorblind-light` bar) |
+| `vim-power` | Modal editing starting in insert mode with native scrollback | `altScreenMode="never"`, `clearScrollbackOnResize=false`, `pickerGrouping="grouped"`, `editorMode="vim"`, `vimInsertFirst=true`, `queuedMessages="send-immediately"` |
+| `fullscreen-mouse` | Alternate-screen TUI with copy-on-select | `altScreenMode="always"`, `copyOnSelect=true`, `pickerGrouping="grouped"`, `notifications=true` |
+
+```bash
+better-agy preset list [--json]
+better-agy preset show <name> [--json]
+better-agy preset apply <name> [--dry-run] [--keep-existing] [--sync-statusline-theme] [--json]
+better-agy preset rollback [--force] [--json]
+```
+
+Safe boundaries: presets never touch `model`, `toolPermission`, `permissions`, `trustedWorkspaces`, `gcp`, `customModelsConfig`, `statusLine`, `mcpServers`, or `hooks`.
+
+## Session Resume & Agent Inspection Commands
+
+```bash
+agyr                                           # Pick & resume current project main sessions
+agyra                                          # Pick & resume across all projects & all types
+agyb                                           # Pick & resume current project branch sessions
+agy-sessions list --current --type main --json # Non-interactive JSON query for agents
+agy-sessions show <id-or-prefix> --json        # Inspect full ID, children, DB & transcript path
+agy-sessions tag <id-or-prefix> branch         # Set isolated override (use "auto" to clear)
+```
+
+If `--with-shell-wrapper` is enabled, interactive `agy resume`, `agy -r`, and `agy --resume` without an explicit ID route to the 4-tier picker; pass `--native` to bypass directly to stock `agy`.
+
+## Task Continuity (`/agy-task`) Commands
+
+```bash
+better-agy task enable /path/to/repo           # Symlink .agents/skills/agy-task into target Git repo
+better-agy task disable /path/to/repo          # Remove symlink (keeps .agents/active-commitments.json)
+python3 .agents/skills/agy-task/scripts/agy_task.py status </dev/null
+```
+
+Lifecycle flow: `start` (or `adopt`) -> `progress` / `correct` (appends to `correctionHistory`, bumps `reqRev`, invalidates stale evidence; `verbatimUserMust` updates the active requirement list in full, so include still-valid prior requirements) -> `prepare` -> run real test command -> `record` (binds SHA-256 of receipt, output, inputs) -> `finish` (enforces Git scope and fresh passing checks).
+
+## Uninstall & Environment Variables
+
+```bash
+better-agy uninstall              # Zero-residue uninstall: remove links/wrapper/state, restore original settings.json & files
+better-agy uninstall --keep-presets --keep-state   # Optional: keep UI preset keys or manual session category overrides
+better-agy sync-config            # Only normalizes the built-in metrics.py path into the template placeholder; review custom exec commands before public commits
+```
+
+- `BETTER_AGY_STATE_ROOT` — Override state directory (default `~/.local/state/better-agy`, `0700`).
+- `BETTER_AGY_BIN` — Override target `agy` binary invoked by `pick --exec`.
+- `BETTER_AGY_LANG` — Override picker UI language (`en` or `zh-CN`).
+- `BETTER_AGY_GEMINI_HOME` / `GEMINI_HOME` / `AGY_CONVERSATIONS_DIR` — Override native Antigravity paths for testing or custom setups.
+
+## Security Boundaries for Agents
+
+- Never read or expose `antigravity-oauth-token` or credential files.
+- Never write directly to `conversation_summaries.db` or `conversations/<id>.db`; use `agy-sessions` (`mode=ro`) and `agy_task.py`.
+- Run tests only via `python3 -B -m unittest discover -s tests -p "test_*.py" -v` (all tests use isolated temporary directories).

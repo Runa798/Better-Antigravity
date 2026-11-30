@@ -1,0 +1,92 @@
+{
+  "$schema": "https://agy-powerline.com/schema/v1.json",
+  "theme": "dark-tokyo-night",
+  "emojis": true,
+  "ascii": false,
+  "color": "auto",
+  "layout": "lines",
+  "language": "en",
+  "pacing": true,
+  "minimalist": false,
+  "rowGap": false,
+  "alignment": "left",
+  "overflow": "fit",
+  "log": true,
+  "resetFormat": "countdown",
+  "quotaMode": "remaining",
+  "zeroFiveHourWhenWeeklyEmpty": false,
+  "clock": {
+    "hour12": null,
+    "timeZone": "",
+    "locale": ""
+  },
+  "thresholds": {
+    "quotaWarn": 30,
+    "quotaCrit": 10,
+    "contextWarn": 70,
+    "contextCrit": 90,
+    "blink": false
+  },
+  "powerline": {
+    "enabled": true,
+    "separators": [
+      "E0B4"
+    ],
+    "separatorInvert": [
+      false
+    ],
+    "startCaps": [
+      "E0B6"
+    ],
+    "endCaps": [
+      "E0B4"
+    ]
+  },
+  "widgets": [
+    {
+      "id": "model"
+    },
+    {
+      "id": "separator"
+    },
+    {
+      "id": "exec",
+      "cmd": "python3 -S ~/.agy-powerline/metrics.py",
+      "payload": true,
+      "interval": 1,
+      "timeout": 1000,
+      "icon": "",
+      "color": "weekly"
+    },
+    {
+      "id": "separator"
+    },
+    {
+      "id": "context"
+    },
+    {
+      "id": "separator"
+    },
+    {
+      "id": "git"
+    },
+    {
+      "id": "lineBreak"
+    },
+    {
+      "id": "fiveHourBar"
+    },
+    {
+      "id": "fiveHourReset"
+    },
+    {
+      "id": "separator"
+    },
+    {
+      "id": "weeklyBar"
+    },
+    {
+      "id": "weeklyReset"
+    }
+  ]
+}

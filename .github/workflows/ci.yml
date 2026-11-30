@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python-version: ["3.10", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run full unittest suite
+        run: python3 -B -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Run isolated E2E install, preset, and uninstall smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_HOME="$(mktemp -d)"
+          trap 'rm -rf "$TMP_HOME"' EXIT
+
+          export HOME="$TMP_HOME"
+          export XDG_STATE_HOME="$TMP_HOME/.local/state"
+          export BETTER_AGY_STATE_ROOT="$TMP_HOME/.local/state/better-agy"
+          export PATH="$TMP_HOME/.local/bin:$PATH"
+          touch "$TMP_HOME/.bashrc" "$TMP_HOME/.zshrc"
+
+          ./install.sh </dev/null
+
+          doctor_json="$(better-agy doctor --json)"
+          printf '%s\n' "$doctor_json"
+          python3 -c 'import json, sys; data = json.loads(sys.argv[1]); assert data.get("complete") is True, data' "$doctor_json"
+
+          better-agy preset apply vim-power
+          python3 -c '
+          import json, os
+          from pathlib import Path
+          cfg = json.loads((Path(os.environ["HOME"]) / ".gemini/antigravity-cli/settings.json").read_text(encoding="utf-8"))
+          assert cfg.get("editorMode") == "vim", cfg
+          assert cfg.get("vimInsertFirst") is True, cfg
+          '
+
+          better-agy preset rollback
+          python3 -c '
+          import json, os
+          from pathlib import Path
+          cfg = json.loads((Path(os.environ["HOME"]) / ".gemini/antigravity-cli/settings.json").read_text(encoding="utf-8"))
+          assert "editorMode" not in cfg, cfg
+          '
+
+          better-agy uninstall
+          test ! -e "$TMP_HOME/.local/bin/better-agy"
+          test ! -e "$TMP_HOME/.local/bin/agyr"
+          test ! -e "$TMP_HOME/.agy-powerline/statusline.js"

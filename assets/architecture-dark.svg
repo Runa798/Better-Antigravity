@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 380" width="1040" height="380" role="img" aria-label="Better Antigravity 3-Tier Non-Intrusive Architecture (Dark Theme)">
+  <defs>
+    <clipPath id="t1Clip">
+      <rect x="24" y="60" width="276" height="258" rx="12" />
+    </clipPath>
+    <clipPath id="t2Clip">
+      <rect x="350" y="60" width="352" height="258" rx="12" />
+    </clipPath>
+    <clipPath id="t3Clip">
+      <rect x="752" y="60" width="264" height="258" rx="12" />
+    </clipPath>
+    <style>
+      .mono { font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1040" height="380" rx="14" fill="#0d1117" stroke="#30363d" stroke-width="1.5" />
+
+  <!-- Header -->
+  <text class="mono" x="28" y="38" fill="#e6edf3" font-size="15" font-weight="700">Better Antigravity  —  3-Tier Non-Intrusive Architecture</text>
+  <rect x="720" y="21" width="292" height="24" rx="6" fill="#161b22" stroke="#30363d" stroke-width="1" />
+  <text class="mono" x="866" y="37" text-anchor="middle" fill="#7dcfff" font-size="11" font-weight="600">Stdlib Python 3.10+  ·  Node.js 20+</text>
+
+  <!-- Tier 1: Local Read-Only State -->
+  <g clip-path="url(#t1Clip)">
+    <rect x="24" y="60" width="276" height="258" fill="#161b22" />
+    <rect x="24" y="60" width="276" height="4" fill="#7dcfff" />
+  </g>
+  <rect x="24" y="60" width="276" height="258" rx="12" fill="none" stroke="#30363d" stroke-width="1.2" />
+  <text class="mono" x="40" y="86" fill="#7dcfff" font-size="13" font-weight="700">1. Local Read-Only State</text>
+  <text class="mono" x="40" y="103" fill="#8b949e" font-size="10.5">Native agy data never mutated</text>
+
+  <rect x="38" y="116" width="248" height="56" rx="8" fill="#1f2430" stroke="#30363d" stroke-width="1" />
+  <text class="mono" x="50" y="136" fill="#e6edf3" font-size="11.5" font-weight="700">SQLite Conversations</text>
+  <text class="mono" x="50" y="153" fill="#8b949e" font-size="10">conversations/&lt;id&gt;.db (mode=ro)</text>
+  <text class="mono" x="50" y="166" fill="#7aa2f7" font-size="10">conversation_summaries.db</text>
+
+  <rect x="38" y="182" width="248" height="56" rx="8" fill="#1f2430" stroke="#30363d" stroke-width="1" />
+  <text class="mono" x="50" y="202" fill="#e6edf3" font-size="11.5" font-weight="700">History &amp; Annotations</text>
+  <text class="mono" x="50" y="219" fill="#8b949e" font-size="10">history.jsonl (prompt index)</text>
+  <text class="mono" x="50" y="232" fill="#7aa2f7" font-size="10">annotations/*.pbtxt (tags/pins)</text>
+
+  <rect x="38" y="248" width="248" height="56" rx="8" fill="#1f2430" stroke="#30363d" stroke-width="1" />
+  <text class="mono" x="50" y="268" fill="#e6edf3" font-size="11.5" font-weight="700">Git Worktree &amp; State</text>
+  <text class="mono" x="50" y="285" fill="#8b949e" font-size="10">git worktree + repo scope</text>
+  <text class="mono" x="50" y="298" fill="#7aa2f7" font-size="10">~/.local/state/better-agy (0700)</text>
+
+  <!-- Connector 1 -->
+  <line x1="304" y1="189" x2="342" y2="189" stroke="#7aa2f7" stroke-width="2" />
+  <polygon points="338,183 348,189 338,195" fill="#7aa2f7" />
+  <text class="mono" x="325" y="177" text-anchor="middle" fill="#8b949e" font-size="9.5">read</text>
+
+  <!-- Tier 2: Better Antigravity 4 Pillars -->
+  <g clip-path="url(#t2Clip)">
+    <rect x="350" y="60" width="352" height="258" fill="#161b22" />
+    <rect x="350" y="60" width="352" height="4" fill="#bb9af7" />
+  </g>
+  <rect x="350" y="60" width="352" height="258" rx="12" fill="none" stroke="#3b4261" stroke-width="1.4" />
+  <text class="mono" x="366" y="86" fill="#bb9af7" font-size="13" font-weight="700">2. Better Antigravity (4 Pillars)</text>
+  <text class="mono" x="366" y="103" fill="#8b949e" font-size="10">CLI: better-agy (install · doctor · uninstall)</text>
+
+  <rect x="364" y="114" width="324" height="42" rx="7" fill="#1f2430" stroke="#3b4261" stroke-width="1" />
+  <text class="mono" x="376" y="132" fill="#9ece6a" font-size="11" font-weight="700">1. Live Telemetry Statusline</text>
+  <text class="mono" x="376" y="148" fill="#a9b1d6" font-size="10">metrics.py + statusline.js -&gt; t/s · Cache · Quota</text>
+
+  <rect x="364" y="163" width="324" height="42" rx="7" fill="#1f2430" stroke="#3b4261" stroke-width="1" />
+  <text class="mono" x="376" y="181" fill="#7aa2f7" font-size="11" font-weight="700">2. 4-Tier Session Resume</text>
+  <text class="mono" x="376" y="197" fill="#a9b1d6" font-size="10">agyr · agyra · agyb · agy-sessions (4 types)</text>
+
+  <rect x="364" y="212" width="324" height="42" rx="7" fill="#1f2430" stroke="#3b4261" stroke-width="1" />
+  <text class="mono" x="376" y="230" fill="#7dcfff" font-size="11" font-weight="700">3. Safe Preset Profiles</text>
+  <text class="mono" x="376" y="246" fill="#a9b1d6" font-size="10">presets.py -&gt; 4 profiles + field-level rollback</text>
+
+  <rect x="364" y="261" width="324" height="42" rx="7" fill="#1f2430" stroke="#3b4261" stroke-width="1" />
+  <text class="mono" x="376" y="279" fill="#e0af68" font-size="11" font-weight="700">4. Verifiable Task Continuity</text>
+  <text class="mono" x="376" y="295" fill="#a9b1d6" font-size="10">agy_task.py -&gt; expectedRev · reqRev · sha256 gate</text>
+
+  <!-- Connector 2 -->
+  <line x1="706" y1="189" x2="744" y2="189" stroke="#9ece6a" stroke-width="2" />
+  <polygon points="740,183 750,189 740,195" fill="#9ece6a" />
+  <text class="mono" x="727" y="177" text-anchor="middle" fill="#8b949e" font-size="9.5">hook</text>
+
+  <!-- Tier 3: Official Google Antigravity CLI -->
+  <g clip-path="url(#t3Clip)">
+    <rect x="752" y="60" width="264" height="258" fill="#161b22" />
+    <rect x="752" y="60" width="264" height="4" fill="#9ece6a" />
+  </g>
+  <rect x="752" y="60" width="264" height="258" rx="12" fill="none" stroke="#30363d" stroke-width="1.2" />
+  <text class="mono" x="768" y="86" fill="#9ece6a" font-size="13" font-weight="700">3. Official agy CLI</text>
+  <text class="mono" x="768" y="103" fill="#8b949e" font-size="10.5">Stock upstream binary untouched</text>
+
+  <rect x="766" y="116" width="236" height="56" rx="8" fill="#1f2430" stroke="#30363d" stroke-width="1" />
+  <text class="mono" x="778" y="136" fill="#e6edf3" font-size="11.5" font-weight="700">Native Session Launch</text>
+  <text class="mono" x="778" y="153" fill="#9ece6a" font-size="10">agy --conversation &lt;id&gt;</text>
+  <text class="mono" x="778" y="166" fill="#8b949e" font-size="10">0ms wrapper (--native bypass)</text>
+
+  <rect x="766" y="182" width="236" height="56" rx="8" fill="#1f2430" stroke="#30363d" stroke-width="1" />
+  <text class="mono" x="778" y="202" fill="#e6edf3" font-size="11.5" font-weight="700">Clean settings.json Patch</text>
+  <text class="mono" x="778" y="219" fill="#9ece6a" font-size="10">statusLine.command -&gt; Node</text>
+  <text class="mono" x="778" y="232" fill="#8b949e" font-size="10">UI keys only (model untouched)</text>
+
+  <rect x="766" y="248" width="236" height="56" rx="8" fill="#1f2430" stroke="#30363d" stroke-width="1" />
+  <text class="mono" x="778" y="268" fill="#e6edf3" font-size="11.5" font-weight="700">Native Skill Symlinks</text>
+  <text class="mono" x="778" y="285" fill="#9ece6a" font-size="10">.agents/skills/agy-task</text>
+  <text class="mono" x="778" y="298" fill="#8b949e" font-size="10">Global agy-sessions skill</text>
+
+  <!-- Bottom Guarantee Strip -->
+  <rect x="24" y="332" width="992" height="32" rx="8" fill="#161b22" stroke="#30363d" stroke-width="1" />
+  <text class="mono" x="520" y="352" text-anchor="middle" fill="#a9b1d6" font-size="11.5" font-weight="600">Zero Binary Patching   ·   Zero Telemetry   ·   Zero OAuth Token Access   ·   Stdlib Python + Node</text>
+</svg>

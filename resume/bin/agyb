@@ -1,0 +1,13 @@
+#!/usr/bin/env sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -eu
+py_bin="${BETTER_AGY_PYTHON:-}"
+if [ -z "$py_bin" ]; then
+  py_bin=$(command -v python3 || true)
+fi
+if [ -z "$py_bin" ]; then
+  printf 'agyb: python3 is required\n' >&2
+  exit 127
+fi
+bin_dir=$("$py_bin" -S -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0")
+exec "$py_bin" -B "$bin_dir/../agy_session_filter.py" pick --exec --current --type branch "$@"

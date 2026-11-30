@@ -1,0 +1,228 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 640" width="1120" height="640" role="img" aria-label="Better Antigravity Terminal Demo showing agyr session resume, agy-task verification gate, and dual-line powerline statusbar">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1a1b26" />
+      <stop offset="100%" stop-color="#14151f" />
+    </linearGradient>
+    <linearGradient id="headerGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e202e" />
+      <stop offset="100%" stop-color="#16161e" />
+    </linearGradient>
+    <clipPath id="termClip">
+      <rect x="12" y="10" width="1096" height="620" rx="14" />
+    </clipPath>
+    <clipPath id="leftCardHeader">
+      <rect x="28" y="330" width="518" height="30" rx="10" />
+    </clipPath>
+    <clipPath id="rightCardHeader">
+      <rect x="574" y="330" width="518" height="30" rx="10" />
+    </clipPath>
+    <style>
+      .mono { font-family: 'JetBrains Mono', 'SFMono-Regular', Consolas, monospace; }
+    </style>
+  </defs>
+
+  <g clip-path="url(#termClip)">
+    <rect x="12" y="10" width="1096" height="620" fill="url(#bgGrad)" />
+
+    <!-- Window Titlebar -->
+    <rect x="12" y="10" width="1096" height="38" fill="url(#headerGrad)" />
+    <line x1="12" y1="48" x2="1108" y2="48" stroke="#292e42" stroke-width="1" />
+    <circle cx="34" cy="29" r="6" fill="#f7768e" />
+    <circle cx="54" cy="29" r="6" fill="#e0af68" />
+    <circle cx="74" cy="29" r="6" fill="#9ece6a" />
+    <text class="mono" x="560" y="33" text-anchor="middle" fill="#a9b1d6" font-size="12.5" font-weight="600">better-antigravity  —  agy terminal suite  ·  ~/projects/demo-app</text>
+    <rect x="946" y="19" width="146" height="20" rx="6" fill="#24283b" stroke="#3b4261" stroke-width="1" />
+    <text class="mono" x="1019" y="32.5" text-anchor="middle" fill="#7aa2f7" font-size="11" font-weight="600">agyr + /agy-task</text>
+
+    <!-- Upper Panel: agyr Interactive 4-Tier Session Resume -->
+    <rect x="28" y="58" width="1064" height="236" rx="10" fill="#161722" stroke="#292e42" stroke-width="1.2" />
+    <text class="mono" x="46" y="81" fill="#7aa2f7" font-size="12.5" font-weight="700">agyr  ·  AGY Session Resume</text>
+    <text class="mono" x="292" y="81" fill="#7dcfff" font-size="12">[Project: demo-app]</text>
+    <text class="mono" x="1074" y="81" text-anchor="end" fill="#565f89" font-size="11">read-only SQLite + isolated overrides</text>
+
+    <!-- Tabs: [main]  branch  subagent  headless  all -->
+    <rect x="46" y="93" width="118" height="24" rx="6" fill="#283457" stroke="#7aa2f7" stroke-width="1.2" />
+    <circle cx="62" cy="105" r="3.5" fill="#7aa2f7" />
+    <text class="mono" x="72" y="109" fill="#c0caf5" font-size="11.5" font-weight="700">main (4)</text>
+
+    <rect x="172" y="93" width="102" height="24" rx="6" fill="#1f2335" stroke="#292e42" stroke-width="1" />
+    <text class="mono" x="223" y="109" text-anchor="middle" fill="#787c99" font-size="11.5">branch (2)</text>
+
+    <rect x="282" y="93" width="116" height="24" rx="6" fill="#1f2335" stroke="#292e42" stroke-width="1" />
+    <text class="mono" x="340" y="109" text-anchor="middle" fill="#787c99" font-size="11.5">subagent (9)</text>
+
+    <rect x="406" y="93" width="116" height="24" rx="6" fill="#1f2335" stroke="#292e42" stroke-width="1" />
+    <text class="mono" x="464" y="109" text-anchor="middle" fill="#787c99" font-size="11.5">headless (3)</text>
+
+    <rect x="530" y="93" width="88" height="24" rx="6" fill="#1f2335" stroke="#292e42" stroke-width="1" />
+    <text class="mono" x="574" y="109" text-anchor="middle" fill="#787c99" font-size="11.5">all (18)</text>
+
+    <!-- Search Input Box -->
+    <rect x="46" y="126" width="1028" height="26" rx="5" fill="#1a1b26" stroke="#3b4261" stroke-width="1" />
+    <text class="mono" x="58" y="143" fill="#bb9af7" font-size="12" font-weight="600">Search:</text>
+    <text class="mono" x="118" y="143" fill="#c0caf5" font-size="12">auth refactor</text>
+    <rect x="218" y="132" width="7" height="14" rx="1" fill="#7aa2f7" />
+    <text class="mono" x="236" y="143" fill="#565f89" font-size="11">(filter by title, preview, workspace, or ID)</text>
+
+    <!-- Session List Rows (strict column alignment) -->
+    <rect x="46" y="160" width="1028" height="24" rx="4" fill="#283457" />
+    <rect x="46" y="160" width="3" height="24" rx="1.5" fill="#7aa2f7" />
+    <text class="mono" x="56" y="176" fill="#7aa2f7" font-size="12" font-weight="700">&gt;</text>
+    <polygon points="75,166 77,170 81,170 78,173 79,177 75,174.5 71,177 72,173 69,170 73,170" fill="#e0af68" />
+    <text class="mono" x="88" y="176" fill="#7dcfff" font-size="12" font-weight="700">[M]</text>
+    <text class="mono" x="120" y="176" fill="#e0e7ff" font-size="12" font-weight="700">auth refactor: JWT rotation &amp; token middleware</text>
+    <text class="mono" x="1062" y="176" text-anchor="end" fill="#9ece6a" font-size="11.5">42 steps   12m ago   8f4c12a9</text>
+
+    <text class="mono" x="88" y="200" fill="#565f89" font-size="12">[M]</text>
+    <text class="mono" x="120" y="200" fill="#a9b1d6" font-size="12">auth refactor: OAuth PKCE callback &amp; unit tests</text>
+    <text class="mono" x="1062" y="200" text-anchor="end" fill="#565f89" font-size="11.5">19 steps    3h ago   3b9e04d1</text>
+
+    <text class="mono" x="88" y="222" fill="#565f89" font-size="12">[M]</text>
+    <text class="mono" x="120" y="222" fill="#787c99" font-size="12">auth refactor: session cookie SameSite hardening</text>
+    <text class="mono" x="1062" y="222" text-anchor="end" fill="#565f89" font-size="11.5">11 steps    1d ago   c17a55e2</text>
+
+    <!-- Selected Metadata & Preview -->
+    <line x1="46" y1="236" x2="1074" y2="236" stroke="#24283b" stroke-width="1" />
+    <text class="mono" x="46" y="253" font-size="11">
+      <tspan fill="#7dcfff">Workspace:</tspan>
+      <tspan fill="#a9b1d6"> ~/projects/demo-app   |   </tspan>
+      <tspan fill="#7dcfff">Preview:</tspan>
+      <tspan fill="#a9b1d6"> Refactor verify_token() and add key-rotation tests...</tspan>
+    </text>
+
+    <!-- Keybind Hint Bar -->
+    <rect x="46" y="264" width="1028" height="22" rx="4" fill="#1f2335" />
+    <text class="mono" x="58" y="279" font-size="11">
+      <tspan fill="#7aa2f7" font-weight="700">Up/Down</tspan>
+      <tspan fill="#a9b1d6"> Select   </tspan>
+      <tspan fill="#7aa2f7" font-weight="700">Tab</tspan>
+      <tspan fill="#a9b1d6"> Type   </tspan>
+      <tspan fill="#7aa2f7" font-weight="700">Ctrl+P</tspan>
+      <tspan fill="#a9b1d6"> Project Scope   </tspan>
+      <tspan fill="#7aa2f7" font-weight="700">F2</tspan>
+      <tspan fill="#a9b1d6"> Tag main/branch   </tspan>
+      <tspan fill="#9ece6a" font-weight="700">Enter</tspan>
+      <tspan fill="#a9b1d6"> Resume   </tspan>
+      <tspan fill="#f7768e" font-weight="700">Esc</tspan>
+      <tspan fill="#a9b1d6"> Clear / Cancel</tspan>
+    </text>
+
+    <!-- Middle Section Divider -->
+    <line x1="28" y1="312" x2="1092" y2="312" stroke="#292e42" stroke-width="1" />
+    <rect x="382" y="301" width="356" height="22" rx="11" fill="#24283b" stroke="#3b4261" stroke-width="1" />
+    <text class="mono" x="560" y="316" text-anchor="middle" fill="#bb9af7" font-size="11.5" font-weight="700">/agy-task  ·  Mechanical Verification Gate</text>
+
+    <!-- Left Card: Blocked on Stale Evidence -->
+    <rect x="28" y="330" width="518" height="192" rx="10" fill="#1a1824" stroke="#f7768e" stroke-opacity="0.55" stroke-width="1.2" />
+    <g clip-path="url(#leftCardHeader)">
+      <rect x="28" y="330" width="518" height="30" fill="#2b1e2a" />
+    </g>
+    <line x1="28" y1="360" x2="546" y2="360" stroke="#f7768e" stroke-opacity="0.35" stroke-width="1" />
+    <rect x="42" y="337" width="66" height="16" rx="4" fill="#f7768e" fill-opacity="0.2" />
+    <text class="mono" x="75" y="349" text-anchor="middle" fill="#f7768e" font-size="10.5" font-weight="700">BLOCKED</text>
+    <text class="mono" x="118" y="349" fill="#c0caf5" font-size="11.5" font-weight="600">finish rejects stale check evidence</text>
+
+    <text class="mono" x="44" y="382" fill="#7dcfff" font-size="11">$ python3 agy_task.py finish &lt; payload.json</text>
+    <text class="mono" x="44" y="403" fill="#f7768e" font-size="11">{"ok": false, "code": "unmet_checks", "rev": 4,</text>
+    <text class="mono" x="58" y="424" fill="#c0caf5" font-size="11">"checks": {"unit-tests": {</text>
+    <text class="mono" x="74" y="445" font-size="11">
+      <tspan fill="#c0caf5">"status": </tspan>
+      <tspan fill="#f7768e" font-weight="700">"stale"</tspan>
+      <tspan fill="#c0caf5">,</tspan>
+    </text>
+    <text class="mono" x="74" y="466" font-size="11">
+      <tspan fill="#c0caf5">"reason": </tspan>
+      <tspan fill="#e0af68">"input_drift_after_record"</tspan>
+      <tspan fill="#c0caf5">,</tspan>
+    </text>
+    <text class="mono" x="74" y="487" font-size="11">
+      <tspan fill="#c0caf5">"drifted": </tspan>
+      <tspan fill="#ff9e64">"src/auth.py"</tspan>
+      <tspan fill="#c0caf5"> }}}</tspan>
+    </text>
+    <text class="mono" x="44" y="508" fill="#565f89" font-size="10.5"># src/auth.py modified after last recorded pytest run</text>
+
+    <!-- Arrow between Left and Right cards -->
+    <path d="M 551 426 L 566 426 M 562 421 L 568 426 L 562 431" fill="none" stroke="#7aa2f7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+
+    <!-- Right Card: Passed After Re-run -->
+    <rect x="574" y="330" width="518" height="192" rx="10" fill="#161f20" stroke="#9ece6a" stroke-opacity="0.55" stroke-width="1.2" />
+    <g clip-path="url(#rightCardHeader)">
+      <rect x="574" y="330" width="518" height="30" fill="#1b2d26" />
+    </g>
+    <line x1="574" y1="360" x2="1092" y2="360" stroke="#9ece6a" stroke-opacity="0.35" stroke-width="1" />
+    <rect x="588" y="337" width="60" height="16" rx="4" fill="#9ece6a" fill-opacity="0.2" />
+    <text class="mono" x="618" y="349" text-anchor="middle" fill="#9ece6a" font-size="10.5" font-weight="700">PASSED</text>
+    <text class="mono" x="658" y="349" fill="#c0caf5" font-size="11.5" font-weight="600">re-run pytest -&gt; record -&gt; finish green</text>
+
+    <text class="mono" x="590" y="382" fill="#7dcfff" font-size="11">$ pytest -q &amp;&amp; agy_task.py record &lt; ticket.json</text>
+    <text class="mono" x="590" y="403" fill="#9ece6a" font-size="11">42 passed in 0.84s  -&gt;  resultStatus: "pass (42/42)"</text>
+    <text class="mono" x="590" y="424" fill="#7dcfff" font-size="11">$ python3 agy_task.py finish &lt; payload.json</text>
+    <text class="mono" x="590" y="445" fill="#9ece6a" font-size="11" font-weight="700">{"ok": true, "status": "completed", "rev": 6,</text>
+    <text class="mono" x="604" y="466" fill="#c0caf5" font-size="11">"changedPaths": ["src/auth.py", "tests/test_auth.py"],</text>
+    <text class="mono" x="604" y="487" fill="#73daca" font-size="11">"checks": {"unit-tests": "passed (sha256 verified)"},</text>
+    <text class="mono" x="604" y="508" fill="#565f89" font-size="10.5">"archived": ".agents/task-state/archive/8f4c12a9.json"}</text>
+
+    <!-- Bottom Zone: Persistent Dual-Line 24-bit Powerline Statusbar -->
+    <rect x="28" y="538" width="1064" height="78" rx="8" fill="#13141c" stroke="#292e42" stroke-width="1.2" />
+
+    <!-- Statusline Row 1: Powerline Pills -->
+    <rect x="38" y="547" width="184" height="26" rx="4" fill="#bb9af7" />
+    <text class="mono" x="50" y="564" fill="#15161e" font-size="11.5" font-weight="700">Gemini 4 Neon High</text>
+
+    <rect x="222" y="547" width="356" height="26" fill="#2e3454" />
+    <polygon points="222,547 233,560 222,573" fill="#bb9af7" />
+    <text class="mono" x="242" y="564" fill="#7dcfff" font-size="11.5" font-weight="600">54.8 t/s (10-step 49.2 t/s) · Cache 88%</text>
+
+    <rect x="578" y="547" width="188" height="26" fill="#24283b" />
+    <polygon points="578,547 589,560 578,573" fill="#2e3454" />
+    <text class="mono" x="598" y="564" fill="#7aa2f7" font-size="11.5" font-weight="600">Ctx 34%</text>
+    <rect x="662" y="555" width="88" height="10" rx="3" fill="#16161e" stroke="#3b4261" stroke-width="0.8" />
+    <rect x="664" y="557" width="30" height="6" rx="1.5" fill="#7aa2f7" />
+
+    <rect x="766" y="547" width="148" height="26" fill="#1f3330" />
+    <polygon points="766,547 777,560 766,573" fill="#24283b" />
+    <text class="mono" x="786" y="564" font-size="11.5" font-weight="600">
+      <tspan fill="#73daca">feat/auth-v2 </tspan>
+      <tspan fill="#ff9e64">*2</tspan>
+    </text>
+    <polygon points="914,547 925,560 914,573" fill="#1f3330" />
+
+    <!-- Statusline Row 2: 5h & 7d Quota Bars + Pace -->
+    <text class="mono" x="42" y="597" fill="#a9b1d6" font-size="11.5" font-weight="600">5h Quota</text>
+    <text class="mono" x="108" y="597" fill="#565f89" font-size="11.5">[</text>
+    <rect x="118" y="587" width="7" height="11" rx="1" fill="#9ece6a" />
+    <rect x="126" y="587" width="7" height="11" rx="1" fill="#9ece6a" />
+    <rect x="134" y="587" width="7" height="11" rx="1" fill="#9ece6a" />
+    <rect x="142" y="587" width="7" height="11" rx="1" fill="#9ece6a" />
+    <rect x="150" y="587" width="7" height="11" rx="1" fill="#9ece6a" />
+    <rect x="158" y="587" width="7" height="11" rx="1" fill="#9ece6a" />
+    <rect x="166" y="587" width="7" height="11" rx="1" fill="#9ece6a" />
+    <rect x="174" y="587" width="7" height="11" rx="1" fill="#9ece6a" />
+    <rect x="182" y="587" width="7" height="11" rx="1" fill="#414868" />
+    <rect x="190" y="587" width="7" height="11" rx="1" fill="#414868" />
+    <text class="mono" x="200" y="597" fill="#565f89" font-size="11.5">]</text>
+    <text class="mono" x="212" y="597" fill="#9ece6a" font-size="11.5" font-weight="600">81% (2h 14m)</text>
+
+    <text class="mono" x="316" y="597" fill="#414868" font-size="12">·</text>
+
+    <text class="mono" x="332" y="597" fill="#a9b1d6" font-size="11.5" font-weight="600">7d Quota</text>
+    <text class="mono" x="398" y="597" fill="#565f89" font-size="11.5">[</text>
+    <rect x="408" y="587" width="7" height="11" rx="1" fill="#7dcfff" />
+    <rect x="416" y="587" width="7" height="11" rx="1" fill="#7dcfff" />
+    <rect x="424" y="587" width="7" height="11" rx="1" fill="#7dcfff" />
+    <rect x="432" y="587" width="7" height="11" rx="1" fill="#7dcfff" />
+    <rect x="440" y="587" width="7" height="11" rx="1" fill="#7dcfff" />
+    <rect x="448" y="587" width="7" height="11" rx="1" fill="#7dcfff" />
+    <rect x="456" y="587" width="7" height="11" rx="1" fill="#7dcfff" />
+    <rect x="464" y="587" width="7" height="11" rx="1" fill="#414868" />
+    <rect x="472" y="587" width="7" height="11" rx="1" fill="#414868" />
+    <rect x="480" y="587" width="7" height="11" rx="1" fill="#414868" />
+    <text class="mono" x="490" y="597" fill="#565f89" font-size="11.5">]</text>
+    <text class="mono" x="502" y="597" fill="#7dcfff" font-size="11.5" font-weight="600">72% (pace OK · 4d 09h)</text>
+
+    <text class="mono" x="1078" y="597" text-anchor="end" fill="#565f89" font-size="10.5">24-bit Powerline + metrics.py</text>
+  </g>
+  <rect x="12" y="10" width="1096" height="620" rx="14" fill="none" stroke="#3b4261" stroke-width="1.5" />
+</svg>
