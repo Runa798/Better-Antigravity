@@ -734,8 +734,14 @@ class InstallerAndPresetsTests(unittest.TestCase):
     def test_wheel_build_and_unpack_install(self):
         try:
             from setuptools import build_meta
+            from setuptools.dist import Distribution
         except ImportError:
             self.skipTest("setuptools not installed")
+
+        try:
+            Distribution().get_command_class("bdist_wheel")
+        except Exception:
+            self.skipTest("setuptools bdist_wheel command not available")
 
         wheel_dir = self.root / "wheelhouse"
         wheel_dir.mkdir()

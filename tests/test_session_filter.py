@@ -3,6 +3,7 @@
 import sys
 sys.dont_write_bytecode = True
 from contextlib import closing, nullcontext, redirect_stdout
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -42,6 +43,14 @@ def load_session_module():
 
 def file_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+_PENDIN_MASK = getattr(termios, "PENDIN", 0) | (0x20000000 if sys.platform == "darwin" else 0)
+
+
+def _normalize_termios(attrs):
+    """Mask kernel-internal tty state bits (e.g., XNU PENDIN) when comparing termios attrs."""
+    return [attrs[0], attrs[1], attrs[2], attrs[3] & ~_PENDIN_MASK, *attrs[4:]]
 
 
 class Fixture(unittest.TestCase):
@@ -1047,7 +1056,17 @@ class PTYProcess:
                         try:
                             term_attrs = termios.tcgetattr(self.slave)
                         except termios.error as exc:
-                            term_error = exc
+                            exc_errno = getattr(exc, "errno", None)
+                            if exc_errno is None and exc.args and isinstance(exc.args[0], int):
+                                exc_errno = exc.args[0]
+                            # XNU revokes controlling tty on /bin/sh wrapper session-leader exit
+                            # after run_picker already restored terminal and emitted restore escapes.
+                            if not (
+                                sys.platform == "darwin"
+                                and exc_errno == errno.ENOTTY
+                                and b"\x1b[?25h\x1b[?1049l" in self.output
+                            ):
+                                term_error = exc
         finally:
             if self.proc is not None and self.proc.poll() is None:
                 self.forced_kill = True
@@ -1070,7 +1089,7 @@ class PTYProcess:
             if term_error is not None:
                 raise AssertionError(f"failed to inspect terminal attributes: {term_error}") from term_error
             if term_attrs is not None:
-                assert term_attrs == self.old, "terminal attributes were not restored"
+                assert _normalize_termios(term_attrs) == _normalize_termios(self.old), "terminal attributes were not restored"
 
 
 class RoutingAndInterceptionTests(Fixture):
@@ -1395,11 +1414,11 @@ class PickerPTYTests(Fixture):
         _, fake_agy, out_file = self.make_fake_agy()
         env = dict(self.env, BETTER_AGY_BIN=str(fake_agy))
         process = self.picker("--exec", env=env)
-        self.assertNotEqual(termios.tcgetattr(process.slave), process.old)
+        self.assertNotEqual(_normalize_termios(termios.tcgetattr(process.slave)), _normalize_termios(process.old))
         os.kill(process.proc.pid, signal.SIGTERM)
         process.proc.wait(timeout=6)
         self.assertEqual(process.proc.returncode, 128 + signal.SIGTERM)
-        self.assertEqual(termios.tcgetattr(process.slave), process.old)
+        self.assertEqual(_normalize_termios(termios.tcgetattr(process.slave)), _normalize_termios(process.old))
         process.close()
         self._cleanups.pop()
         self.assertIn(b"\x1b[?25h\x1b[?1049l", process.output)
@@ -1636,7 +1655,7 @@ class PickerPTYTests(Fixture):
                     output += chunk
                 except OSError:
                     break
-            self.assertEqual(termios.tcgetattr(slave), old)
+            self.assertEqual(_normalize_termios(termios.tcgetattr(slave)), _normalize_termios(old))
             self.assertIn(f"SETRAW_WHEN=[{termios.TCSANOW}]", output.decode("utf-8", errors="replace"))
         finally:
             if proc is not None and proc.poll() is None:
@@ -1774,7 +1793,7 @@ class PickerPTYTests(Fixture):
             elapsed = time.monotonic() - start
             self.assertEqual(rc, 128 + signal.SIGTERM)
             self.assertLess(elapsed, 1.0)
-            self.assertEqual(termios.tcgetattr(slave), old)
+            self.assertEqual(_normalize_termios(termios.tcgetattr(slave)), _normalize_termios(old))
             self.assertTrue(os.get_blocking(slave))
         finally:
             if proc is not None and proc.poll() is None:
