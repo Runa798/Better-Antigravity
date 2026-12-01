@@ -978,21 +978,30 @@ class PTYProcess:
     def drain_until(self, predicate, timeout=5):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if select.select([self.master], [], [], 0.02)[0]:
+            remaining = max(0.0, deadline - time.monotonic())
+            eof = False
+            if select.select([self.master], [], [], min(0.02, remaining))[0]:
                 try:
                     data = os.read(self.master, 65536)
                 except (BlockingIOError, InterruptedError):
                     data = None
                 except OSError:
-                    break
+                    data = b""
                 if data is not None:
                     if not data:
-                        break
-                    self.output += data
+                        eof = True
+                    else:
+                        self.output += data
             if predicate():
                 return
             if self.proc.poll() is not None:
                 self.settle(timeout=0.2, interval=0.02)
+                break
+            if eof:
+                try:
+                    self.proc.wait(timeout=min(0.5, max(0.0, deadline - time.monotonic())))
+                except subprocess.TimeoutExpired:
+                    pass
                 break
         if not predicate():
             raise AssertionError("PTY expected output not observed: " + self.output.decode("utf-8", errors="replace")[-1500:])
