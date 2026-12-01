@@ -24,8 +24,8 @@ agy-sessions tag <id> auto
 - `--query` searches across display title, title, preview, conversation ID, workspace URIs, agent name, and first user prompt.
 - `--include-empty` includes empty zero-step sessions.
 
-## Transcripts & Local Overrides
+## Transcripts, Overrides & Storage Maintenance
 
 - `show` returns full metadata including parent/child relationships, native SQLite path, and `transcript_path` / `transcript_exists`.
 - `tag` writes only to the independent state file `$XDG_STATE_HOME/better-agy/session-type-overrides.json` (default `~/.local/state/better-agy/session-type-overrides.json`, overridable via `BETTER_AGY_STATE_ROOT`). Pass `auto` to remove a manual override.
-- Native Antigravity databases, history files, and annotations are never modified.
+- Native Antigravity databases, history files, and annotations are never modified. For deleting or compacting saved conversations on disk (`agy` 1.5.19+), use stock `agy conversations list`, `agy conversations clean --dry-run`, and `agy conversations compact --dry-run` (drop `--dry-run` only when ready to apply).

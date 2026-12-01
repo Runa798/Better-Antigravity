@@ -60,7 +60,7 @@ cd Better-Antigravity
 python3 install.py install --preset inline-scroll --with-shell-wrapper
 ```
 
-只想部署状态栏和会话恢复工具、不改任何交互预设也不写 Shell 配置文件时，直接运行不带参数的 `python3 install.py install` 即可。
+只想部署状态栏和会话恢复工具、不改任何交互预设也不写 Shell 配置文件时，直接运行不带参数的 `python3 install.py install` 即可。如果本机此前安装过旧版 `agy-kit`，可追加 `--adopt-legacy` 安全接管旧软链并清理旧的 `agy-resume-filter` Shell 别名块。
 
 ### 方式三：直接让 `agy` 帮你装好并体检
 

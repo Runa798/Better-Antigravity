@@ -20,7 +20,15 @@ import tempfile
 from typing import Any
 import uuid
 
-REPO_ROOT = Path(__file__).resolve().parent
+def _norm_abs(path: str | Path) -> Path:
+    return Path(os.path.normpath(os.path.abspath(os.path.expanduser(str(path)))))
+
+
+REPO_ROOT = (
+    Path(__file__).resolve().parent
+    if Path(__file__).is_symlink()
+    else _norm_abs(Path(__file__).parent)
+)
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -39,10 +47,13 @@ from presets import (  # noqa: E402
     show_preset,
 )
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 WRAPPERS = ("better-agy", "agyr", "agyra", "agyb", "agy-sessions")
+LEGACY_ADOPTABLE_BINS = frozenset({"agyr", "agyra", "agyb", "agy-sessions"})
 BLOCK_START = "# >>> better-antigravity >>>"
 BLOCK_END = "# <<< better-antigravity <<<"
+LEGACY_BLOCK_START = "# >>> agy-resume-filter >>>"
+LEGACY_BLOCK_END = "# <<< agy-resume-filter <<<"
 MANIFEST_SCHEMA = "better-agy-install-manifest/v1"
 DEPLOYED_FILES = ("statusline.js", "metrics.py", "install.json", "statusline.config.json")
 FILE_MODES = {
@@ -58,10 +69,6 @@ OWNED_LINK_TARGETS = frozenset(
         (REPO_ROOT / "skills/agy-task").resolve(),
     }
 )
-
-
-def _norm_abs(path: str | Path) -> Path:
-    return Path(os.path.normpath(os.path.abspath(os.path.expanduser(str(path)))))
 
 
 def _is_git_checkout() -> bool:
@@ -111,25 +118,144 @@ def _is_repo_symlink(target: Path) -> bool:
         return False
 
 
-def _looks_like_own_console_script_text(path: Path) -> bool:
-    if path.name != "better-agy" or path.is_symlink() or not path.is_file():
+def _has_python_shebang(first_line: str) -> bool:
+    if not first_line.startswith("#!"):
+        return False
+    raw = first_line[2:].strip()
+    if not raw:
         return False
     try:
-        if path.stat().st_size >= 16384:
+        tokens = shlex.split(raw)
+    except ValueError:
+        tokens = raw.split()
+    if not tokens:
+        return False
+    exe = Path(tokens[0]).name.lower()
+    if exe == "env":
+        for tok in tokens[1:]:
+            if tok.startswith("-") or "=" in tok:
+                continue
+            exe = Path(tok).name.lower()
+            break
+        else:
             return False
-        text = path.read_text(encoding="utf-8", errors="replace")
+    return exe.startswith(("python", "pypy"))
+
+
+def _looks_like_own_console_script_text(path: Path) -> bool:
+    if path.name != "better-agy":
+        return False
+    target = path
+    if path.is_symlink():
+        try:
+            resolved = _symlink_resolved_target(path)
+        except OSError:
+            return False
+        if _is_owned_asset_target(resolved):
+            return False
+        if resolved.name != "better-agy" or resolved.parent.name != "bin" or not resolved.is_file():
+            return False
+        target = resolved
+    elif not path.is_file():
+        return False
+    try:
+        if target.stat().st_size >= 16384:
+            return False
+        text = target.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    if not text.startswith("#!"):
+    first_line = text.splitlines()[0] if text else ""
+    if not _has_python_shebang(first_line):
         return False
-    return (
-        "better-antigravity-cli" in text
-        or ("from install import main" in text and "sys.exit(main())" in text)
+    has_direct_main = (
+        "from install import main" in text
+        and ("sys.exit(main())" in text or "raise SystemExit(main())" in text)
     )
+    has_importlib_entry = (
+        ("better_antigravity" in text or "better-antigravity-cli" in text)
+        and any(mod in text for mod in ("importlib", "pkg_resources"))
+        and any(call in text for call in ("load_entry_point", "entry_points", "distribution("))
+    )
+    return has_direct_main or has_importlib_entry
 
 
 def _is_own_console_script(path: Path) -> bool:
     return _looks_like_own_console_script_text(path) and os.access(path, os.X_OK)
+
+
+_MODERN_CHECKOUT_MARKERS = ("BETTER_AGY_", "Better Antigravity", "better-antigravity")
+
+
+def _has_legacy_agy_kit_markers(legacy_root: Path) -> bool:
+    install_py = legacy_root / "install.py"
+    if install_py.exists():
+        if install_py.is_symlink() or not install_py.is_file():
+            return False
+        try:
+            if install_py.stat().st_size > 262144:
+                return False
+            text = install_py.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        if any(marker in text for marker in _MODERN_CHECKOUT_MARKERS):
+            return False
+        if LEGACY_BLOCK_START not in text:
+            return False
+        return any(sig in text for sig in ("agy-kit", "AGY-POWERLINE", "AGY_POWERLINE", ".agy-kit-"))
+
+    filter_py = legacy_root / "resume/agy_session_filter.py"
+    if filter_py.exists() and not filter_py.is_symlink() and filter_py.is_file():
+        try:
+            if filter_py.stat().st_size > 262144:
+                return False
+            text = filter_py.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        if any(marker in text for marker in _MODERN_CHECKOUT_MARKERS):
+            return False
+        return "AGY_SESSION_FILTER_ENTRY" in text and ("agy-ccs" in text or "agy-sessions" in text)
+    return False
+
+
+def _is_legacy_agy_kit_symlink(target: Path, *, expected_source: Path | None = None) -> bool:
+    if not target.is_symlink():
+        return False
+    try:
+        resolved = _symlink_resolved_target(target)
+    except OSError:
+        return False
+
+    is_bin_target = target.name in LEGACY_ADOPTABLE_BINS and (
+        expected_source is None or expected_source.parent.name == "bin"
+    )
+    is_skill_target = (
+        target.name == "agy-sessions"
+        and target.parent.name == "skills"
+        and target.parent.parent.name == "config"
+        and target.parent.parent.parent.name == ".gemini"
+        and (expected_source is None or expected_source.parent.name == "skills")
+    )
+
+    legacy_root: Path | None = None
+    if (
+        is_bin_target
+        and resolved.is_file()
+        and resolved.name == target.name
+        and resolved.parent.name == "bin"
+        and resolved.parent.parent.name == "resume"
+    ):
+        legacy_root = resolved.parent.parent.parent
+    elif (
+        is_skill_target
+        and resolved.is_dir()
+        and resolved.name == "agy-sessions"
+        and resolved.parent.name == "skills"
+    ):
+        legacy_root = resolved.parent.parent
+
+    if legacy_root is None:
+        return False
+    return _has_legacy_agy_kit_markers(legacy_root)
 
 
 def _validate_link_target(
@@ -137,6 +263,7 @@ def _validate_link_target(
     *,
     expected_source: Path | None = None,
     manifest_links: set[str] | None = None,
+    adopt_legacy: bool = False,
 ) -> None:
     if target.name == "better-agy" and _looks_like_own_console_script_text(target):
         return
@@ -149,8 +276,22 @@ def _validate_link_target(
                 return
             if manifest_links is not None and str(target) in manifest_links and _is_owned_asset_target(resolved):
                 return
+            if _is_legacy_agy_kit_symlink(target, expected_source=expected_source):
+                if adopt_legacy:
+                    return
+                raise ValueError(
+                    f"symlink collision pointing outside repository: {target} "
+                    "(if upgrading from legacy agy-kit, pass --adopt-legacy to safely take over legacy symlinks)"
+                )
             raise ValueError(f"symlink collision pointing outside repository: {target}")
         if not _is_owned_asset_target(resolved):
+            if _is_legacy_agy_kit_symlink(target):
+                if adopt_legacy:
+                    return
+                raise ValueError(
+                    f"symlink collision pointing outside repository: {target} "
+                    "(if upgrading from legacy agy-kit, pass --adopt-legacy to safely take over legacy symlinks)"
+                )
             raise ValueError(f"symlink collision pointing outside repository: {target}")
 
 
@@ -187,8 +328,19 @@ def atomic_write(path: Path, body: bytes, mode: int) -> None:
             os.unlink(name)
 
 
-def atomic_symlink(target: Path, source: Path, *, manifest_links: set[str] | None = None) -> None:
-    _validate_link_target(target, expected_source=source, manifest_links=manifest_links)
+def atomic_symlink(
+    target: Path,
+    source: Path,
+    *,
+    manifest_links: set[str] | None = None,
+    adopt_legacy: bool = False,
+) -> None:
+    _validate_link_target(
+        target,
+        expected_source=source,
+        manifest_links=manifest_links,
+        adopt_legacy=adopt_legacy,
+    )
     if target.is_symlink() and _symlink_resolved_target(target) == source.resolve():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -204,8 +356,11 @@ def atomic_symlink(target: Path, source: Path, *, manifest_links: set[str] | Non
 def resolve_language(lang_arg: str) -> str:
     if lang_arg in ("en", "zh-CN"):
         return lang_arg
+    raw_env = os.environ.get("BETTER_AGY_LANG", "").strip()
+    if raw_env.lower() == "auto":
+        raw_env = ""
     env_lang = (
-        os.environ.get("BETTER_AGY_LANG", "").strip()
+        raw_env
         or os.environ.get("LC_ALL", "").strip()
         or os.environ.get("LANG", "").strip()
     ).lower()
@@ -264,8 +419,8 @@ def render_config(
 ) -> dict[str, Any]:
     rendered = json.loads(json.dumps(config))
     widgets = rendered.get("widgets", [])
-    if not isinstance(widgets, list) or any(not isinstance(w, dict) for w in widgets):
-        raise ValueError("statusline widgets must be a list of objects")
+    if not isinstance(widgets, list):
+        raise ValueError("statusline widgets must be a list")
     py_bin = python_executable or (
         str(Path(sys.executable).absolute())
         if sys.executable
@@ -273,7 +428,7 @@ def render_config(
     )
     metrics_target = shlex.quote(str(powerline_dir / "metrics.py"))
     for widget in widgets:
-        if is_metrics_exec_widget(widget, powerline_dir, py_bin):
+        if isinstance(widget, dict) and is_metrics_exec_widget(widget, powerline_dir, py_bin):
             widget["cmd"] = f"{shlex.quote(py_bin)} -S {metrics_target}"
     if language is not None:
         rendered["language"] = language
@@ -285,10 +440,10 @@ def render_config(
 def normalize_template_config(config: dict[str, Any], powerline_dir: Path | None = None) -> dict[str, Any]:
     normalized = json.loads(json.dumps(config))
     widgets = normalized.get("widgets", [])
-    if not isinstance(widgets, list) or any(not isinstance(w, dict) for w in widgets):
-        raise ValueError("statusline widgets must be a list of objects")
+    if not isinstance(widgets, list):
+        raise ValueError("statusline widgets must be a list")
     for widget in widgets:
-        if is_metrics_exec_widget(widget, powerline_dir):
+        if isinstance(widget, dict) and is_metrics_exec_widget(widget, powerline_dir):
             widget["cmd"] = "python3 -S ~/.agy-powerline/metrics.py"
     return normalized
 
@@ -329,8 +484,10 @@ def settings_command(powerline_dir: Path, gemini_home: Path, *, debug_payload: b
     parts = [env_bin]
     if debug_payload:
         parts.append("'AGY_POWERLINE_DEBUG=1'")
-    if powerline_dir != (Path.home() / ".agy-powerline"):
+    if powerline_dir.resolve() != (Path.home() / ".agy-powerline").resolve():
         parts.append(shlex.quote(f"AGY_POWERLINE_HOME={powerline_dir}"))
+    if gemini_home.resolve() != Path.home().resolve():
+        parts.append(shlex.quote(f"BETTER_AGY_GEMINI_HOME={gemini_home}"))
     parts.extend([node_bin, script])
     return " ".join(parts)
 
@@ -375,7 +532,11 @@ def shell_wrapper_block(local_bin: Path) -> str:
 
 
 _BLOCK_PATTERN = re.compile(
-    r"(?m)^" + re.escape(BLOCK_START) + r"\n.*?^" + re.escape(BLOCK_END) + r"(?:\n|$)",
+    r"(?m)^" + re.escape(BLOCK_START) + r"\r?\n.*?^" + re.escape(BLOCK_END) + r"(?:\r?\n|$)",
+    re.S,
+)
+_LEGACY_BLOCK_PATTERN = re.compile(
+    r"(?m)^" + re.escape(LEGACY_BLOCK_START) + r"\r?\n.*?^" + re.escape(LEGACY_BLOCK_END) + r"(?:\r?\n|$)",
     re.S,
 )
 
@@ -399,21 +560,41 @@ def _check_no_conflicting_alias(path: Path, content: str) -> None:
         )
 
 
+def _strip_legacy_rc_block(path: Path, content: str) -> tuple[str, bool]:
+    matches = list(_LEGACY_BLOCK_PATTERN.finditer(content))
+    if content.count(LEGACY_BLOCK_START) != len(matches) or content.count(LEGACY_BLOCK_END) != len(matches):
+        raise ValueError(f"incomplete legacy agy-resume-filter block: {path}")
+    if not matches:
+        return content, False
+    return _LEGACY_BLOCK_PATTERN.sub("", content), True
+
+
+def remove_legacy_rc_block(path: Path) -> str | None:
+    cleaned, removed = _strip_legacy_rc_block(path, path.read_bytes().decode("utf-8"))
+    return cleaned if removed else None
+
+
 def inspect_rc_block(path: Path) -> tuple[bool, bool]:
     """Return (has_valid_block, single_block) or raise ValueError if incomplete."""
-    content = path.read_text(encoding="utf-8")
+    content = path.read_bytes().decode("utf-8")
     matches = list(_BLOCK_PATTERN.finditer(content))
     if content.count(BLOCK_START) != len(matches) or content.count(BLOCK_END) != len(matches):
         raise ValueError(f"incomplete better-antigravity block: {path}")
     return bool(matches), len(matches) == 1
 
 
-def upsert_rc_block(path: Path, block: str) -> str:
-    content = path.read_text(encoding="utf-8")
+def upsert_rc_block(path: Path, block: str, *, adopt_legacy: bool = False) -> str:
+    content = path.read_bytes().decode("utf-8")
+    if adopt_legacy:
+        content, _ = _strip_legacy_rc_block(path, content)
     matches = list(_BLOCK_PATTERN.finditer(content))
     if content.count(BLOCK_START) != len(matches) or content.count(BLOCK_END) != len(matches):
         raise ValueError(f"incomplete better-antigravity block: {path}")
     _check_no_conflicting_alias(path, content)
+    eol = "\r\n" if "\r\n" in content else "\n"
+    # Keep the managed bash/zsh block strictly LF-delimited so `case ... in`
+    # never ends with CR on CRLF rc files while preserving surrounding CRLF.
+    block_lf = block.replace("\r\n", "\n").rstrip("\n")
     if matches:
         first = True
 
@@ -421,15 +602,16 @@ def upsert_rc_block(path: Path, block: str) -> str:
             nonlocal first
             if first:
                 first = False
-                return block + "\n"
+                return block_lf + "\n"
             return ""
 
         return _BLOCK_PATTERN.sub(replace, content)
-    return content + ("" if not content or content.endswith("\n") else "\n") + block + "\n"
+    sep = "" if not content or content.endswith("\n") else eol
+    return content + sep + block_lf + "\n"
 
 
 def remove_rc_block(path: Path) -> str | None:
-    content = path.read_text(encoding="utf-8")
+    content = path.read_bytes().decode("utf-8")
     matches = list(_BLOCK_PATTERN.finditer(content))
     if content.count(BLOCK_START) != len(matches) or content.count(BLOCK_END) != len(matches):
         raise ValueError(f"incomplete better-antigravity block: {path}")
@@ -604,13 +786,41 @@ def _manifest_powerline_dir(manifest: dict[str, Any] | None) -> Path | None:
         return None
     raw_pl = manifest.get("powerline_dir")
     if isinstance(raw_pl, str) and raw_pl.strip():
-        return Path(raw_pl).expanduser().resolve()
+        return _norm_abs(raw_pl)
     entries = manifest.get("deployed_files")
     if isinstance(entries, list):
         for item in entries:
             if isinstance(item, dict) and isinstance(item.get("path"), str):
-                return Path(item["path"]).expanduser().parent.resolve()
+                return _norm_abs(Path(item["path"]).parent)
     return None
+
+
+def _validate_manifest_powerline_real(manifest: dict[str, Any] | None, powerline_dir: Path, msg: str) -> None:
+    if not isinstance(manifest, dict):
+        return
+    if "powerline_dir_real" in manifest:
+        raw = manifest.get("powerline_dir_real")
+        if not isinstance(raw, str) or not raw.strip() or Path(os.path.normpath(raw.strip())) != powerline_dir.resolve():
+            raise ValueError(msg)
+        return
+    recorded_pl = _manifest_powerline_dir(manifest)
+    if recorded_pl is not None and recorded_pl.resolve() != powerline_dir.resolve():
+        raise ValueError(msg)
+
+
+def _is_matching_workspace_entry(entry: Any, repo_resolved: Path) -> bool:
+    if not isinstance(entry, str):
+        return False
+    raw = entry.strip()
+    if not raw or "://" in raw:
+        return False
+    try:
+        cand = Path(raw).expanduser()
+        if not cand.is_absolute():
+            return False
+        return cand.resolve() == repo_resolved
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def _manifest_links_set(manifest: dict[str, Any] | None) -> set[str]:
@@ -669,20 +879,41 @@ def _validate_task_parent_dirs(repo: Path) -> None:
                 raise ValueError(f"refusing symlinked parent directory inside repository: {part}")
 
 
+def _resolve_logical_path_with_dotdots(path: Path) -> Path:
+    parts = path.parts
+    cur = Path(parts[0]) if path.is_absolute() else Path(os.getcwd())
+    start = 1 if path.is_absolute() else 0
+    for part in parts[start:]:
+        if part == "..":
+            cur = cur.resolve().parent
+        elif part and part != ".":
+            cur = cur / part
+    return cur
+
+
 def _resolve_task_repo(raw_dir: Path) -> Path:
-    repo = raw_dir.expanduser().resolve()
-    directory_path(repo)
-    if not repo.is_dir():
-        raise ValueError(f"target repository directory does not exist: {repo}")
+    raw_expanded = raw_dir.expanduser()
+    if not raw_expanded.is_absolute():
+        raw_expanded = Path(os.getcwd()) / raw_expanded
+    directory_path(raw_expanded)
+    if not raw_expanded.is_dir():
+        raise ValueError(f"target repository directory does not exist: {raw_expanded}")
     proc = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+        ["git", "-C", str(raw_expanded), "rev-parse", "--show-toplevel"],
         capture_output=True,
         text=True,
         timeout=5,
     )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return Path(proc.stdout.strip()).resolve()
-    raise ValueError(f"not a Git repository: {repo} (run 'git init' first)")
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise ValueError(f"not a Git repository: {raw_expanded} (run 'git init' first)")
+    git_top_resolved = Path(proc.stdout.strip()).resolve()
+    logical = _resolve_logical_path_with_dotdots(raw_expanded)
+    for cand in (logical, *logical.parents):
+        if cand.is_symlink():
+            break
+        if cand.resolve() == git_top_resolved:
+            return cand
+    raise ValueError(f"refusing symlinked repository path: {raw_expanded}")
 
 
 def _find_native_agy(local_bin: Path | None = None) -> str | None:
@@ -692,19 +923,24 @@ def _find_native_agy(local_bin: Path | None = None) -> str | None:
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
         return shutil.which(env_bin)
-    skip_dirs = {(REPO_ROOT / "resume/bin").resolve()}
-    if local_bin is not None:
-        skip_dirs.add(local_bin.resolve())
+    repo_resolved = REPO_ROOT.resolve()
+    repo_bin_dir = (REPO_ROOT / "resume/bin").resolve()
     for raw_dir in os.environ.get("PATH", "").split(os.pathsep):
         if not raw_dir:
             continue
         pdir = Path(raw_dir).expanduser()
         try:
-            if pdir.resolve() in skip_dirs:
+            if pdir.resolve() == repo_bin_dir:
                 continue
         except OSError:
             continue
         cand = pdir / "agy"
+        if cand.is_symlink():
+            try:
+                if _symlink_resolved_target(cand).is_relative_to(repo_resolved):
+                    continue
+            except OSError:
+                continue
         if cand.is_file() and os.access(cand, os.X_OK):
             return str(cand)
     return None
@@ -765,13 +1001,51 @@ def _plan_install(ns: argparse.Namespace):
     if not ns.state_root.exists():
         _read_validated_manifest(ns.state_root, settings_file)
     prev_pl = _manifest_powerline_dir(existing_manifest)
-    if prev_pl is not None and prev_pl != ns.powerline_dir.resolve():
+    if prev_pl is not None and prev_pl.resolve() != ns.powerline_dir.resolve():
         raise ValueError(
             "powerline_dir differs from existing installation; "
             "run 'better-agy uninstall' before changing --powerline-dir"
         )
+    _validate_manifest_powerline_real(
+        existing_manifest,
+        ns.powerline_dir,
+        "powerline_dir differs from existing installation; "
+        "run 'better-agy uninstall' before changing --powerline-dir",
+    )
     preset_state = get_preset_state(ns.state_root, settings_path=settings_file)
     existing_task_links = _read_task_links(ns.state_root)
+
+    adopt_legacy = bool(getattr(ns, "adopt_legacy", False))
+    with_wrapper = bool(getattr(ns, "with_shell_wrapper", False)) and not bool(getattr(ns, "no_shell_wrapper", False))
+    include_task = bool(getattr(ns, "global_task_skill", False))
+    links = _skill_links(ns, include_task=include_task)
+
+    legacy_symlink_detected = adopt_legacy and any(
+        _is_legacy_agy_kit_symlink(target, expected_source=source)
+        for target, source in links.items()
+    )
+    legacy_rc_detected = False
+    if adopt_legacy:
+        for path in dict.fromkeys((_primary_rc_path(ns), ns.bashrc, ns.zshrc)):
+            if path.is_symlink():
+                if not with_wrapper and path.is_file():
+                    try:
+                        symlink_rc_text = path.read_bytes().decode("utf-8", errors="replace")
+                    except OSError:
+                        symlink_rc_text = ""
+                    if LEGACY_BLOCK_START in symlink_rc_text:
+                        raise ValueError(
+                            f"refusing to modify symlinked shell rc file containing legacy agy-resume-filter block: {path} "
+                            "(remove '# >>> agy-resume-filter >>>' from the symlink target and retry)"
+                        )
+                continue
+            if not path.exists():
+                continue
+            regular_path(path)
+            _, found_legacy = _strip_legacy_rc_block(path, path.read_bytes().decode("utf-8"))
+            if found_legacy:
+                legacy_rc_detected = True
+    legacy_takeover = adopt_legacy and (legacy_symlink_detected or legacy_rc_detected)
 
     orig_backup_dir = ns.state_root / "powerline-original"
     directory_path(orig_backup_dir)
@@ -815,10 +1089,22 @@ def _plan_install(ns: argparse.Namespace):
                         or has_synced_theme
                         or differs
                     )
-                if keep_disk:
-                    cfg = render_config(read_object(target), ns.powerline_dir, language=explicit_lang)
-                    preserved_custom_config = True
-                else:
+                    if keep_disk:
+                        cfg = render_config(read_object(target), ns.powerline_dir, language=explicit_lang)
+                        preserved_custom_config = True
+                elif (
+                    legacy_takeover
+                    and prev_entry is None
+                    and not getattr(ns, "reset_statusline_config", False)
+                    and target.exists()
+                ):
+                    try:
+                        cfg = render_config(read_object(target), ns.powerline_dir, language=explicit_lang)
+                        keep_disk = True
+                        preserved_custom_config = True
+                    except ValueError:
+                        keep_disk = False
+                if not keep_disk:
                     cfg = render_config(read_object(source), ns.powerline_dir, language=lang)
                 body = json_bytes(cfg)
             else:
@@ -876,15 +1162,31 @@ def _plan_install(ns: argparse.Namespace):
             debug_payload=bool(getattr(ns, "debug_payload", False)),
         ),
     }
+    trusted_workspace: str | None = None
     if _is_git_checkout():
+        repo_resolved = REPO_ROOT.resolve()
         trusted = desired_settings.get("trustedWorkspaces")
+        preferred_tw = (
+            existing_manifest.get("trusted_workspace")
+            if isinstance(existing_manifest, dict) and isinstance(existing_manifest.get("trusted_workspace"), str)
+            else None
+        )
         if trusted is None:
-            desired_settings["trustedWorkspaces"] = [str(REPO_ROOT)]
+            trusted_workspace = str(REPO_ROOT)
+            desired_settings["trustedWorkspaces"] = [trusted_workspace]
         elif isinstance(trusted, list):
-            desired_settings["trustedWorkspaces"] = [w for w in trusted if w != str(REPO_ROOT)] + [str(REPO_ROOT)]
+            matches = [w for w in trusted if _is_matching_workspace_entry(w, repo_resolved)]
+            if matches:
+                if preferred_tw and preferred_tw in matches:
+                    trusted_workspace = preferred_tw
+                elif str(REPO_ROOT) in matches:
+                    trusted_workspace = str(REPO_ROOT)
+                else:
+                    trusted_workspace = matches[0]
+            else:
+                trusted_workspace = str(REPO_ROOT)
+                desired_settings["trustedWorkspaces"] = [*trusted, trusted_workspace]
 
-    include_task = bool(getattr(ns, "global_task_skill", False))
-    links = _skill_links(ns, include_task=include_task)
     task_links = _merge_task_entries(
         existing_task_links,
         existing_manifest.get("task_links", []) if isinstance(existing_manifest, dict) else [],
@@ -908,11 +1210,16 @@ def _plan_install(ns: argparse.Namespace):
         if target.name == "better-agy" and _looks_like_own_console_script_text(target):
             console_script_path = str(target)
             continue
-        _validate_link_target(target, expected_source=source, manifest_links=manifest_links)
+        _validate_link_target(
+            target,
+            expected_source=source,
+            manifest_links=manifest_links,
+            adopt_legacy=adopt_legacy,
+        )
         symlink_plan[target] = source
 
     rcs: dict[Path, tuple[str, int, bool]] = {}
-    with_wrapper = bool(getattr(ns, "with_shell_wrapper", False)) and not bool(getattr(ns, "no_shell_wrapper", False))
+    legacy_rc_cleanups: dict[Path, tuple[str, int]] = {}
     prev_shells = _manifest_shells_map(existing_manifest)
     wrapper_text = shell_wrapper_block(ns.local_bin)
 
@@ -926,16 +1233,37 @@ def _plan_install(ns: argparse.Namespace):
             regular_path(path)
             if path.exists():
                 created = prev_shells.get(path, False)
-                rcs[path] = (upsert_rc_block(path, wrapper_text), stat.S_IMODE(path.stat().st_mode), created)
+                rcs[path] = (
+                    upsert_rc_block(path, wrapper_text, adopt_legacy=adopt_legacy),
+                    stat.S_IMODE(path.stat().st_mode),
+                    created,
+                )
             else:
                 rcs[path] = (wrapper_text + "\n", 0o644, True)
-    elif prev_shells:
-        for path in prev_shells:
-            if path.exists() or path.is_symlink():
+    else:
+        if prev_shells:
+            for path in prev_shells:
+                if path.exists() or path.is_symlink():
+                    regular_path(path)
+                    inspect_rc_block(path)
+        if adopt_legacy:
+            for path in dict.fromkeys((_primary_rc_path(ns), ns.bashrc, ns.zshrc)):
+                if path.is_symlink() or not path.exists():
+                    continue
                 regular_path(path)
-                inspect_rc_block(path)
+                cleaned = remove_legacy_rc_block(path)
+                if cleaned is not None:
+                    legacy_rc_cleanups[path] = (cleaned, stat.S_IMODE(path.stat().st_mode))
 
-    for path in (*deployed, *original_backups, settings_file, *symlink_plan, *rcs, ns.state_root):
+    for path in (
+        *deployed,
+        *original_backups,
+        settings_file,
+        *symlink_plan,
+        *rcs,
+        *legacy_rc_cleanups,
+        ns.state_root,
+    ):
         check_parents(path)
 
     return (
@@ -945,11 +1273,13 @@ def _plan_install(ns: argparse.Namespace):
         settings_file,
         current_settings,
         desired_settings,
+        trusted_workspace,
         symlink_plan,
         manifest_links,
         console_script_path,
         task_links,
         rcs,
+        legacy_rc_cleanups,
         with_wrapper,
         existing_manifest,
     )
@@ -1061,17 +1391,19 @@ def _check_status(ns: argparse.Namespace) -> dict[str, Any]:
             expected_metrics_path = str(ns.powerline_dir / "metrics.py")
             try:
                 disk_cfg = read_object(target)
-                for w in disk_cfg.get("widgets", []):
-                    if isinstance(w, dict) and is_metrics_exec_widget(w, ns.powerline_dir):
-                        tokens = shlex.split(w["cmd"])
-                        if (
-                            len(tokens) >= 2
-                            and _is_executable_cmd(tokens[0])
-                            and tokens[-1] == expected_metrics_path
-                        ):
-                            disk_exec_ok = True
-                            disk_exec_py = tokens[0]
-                            break
+                disk_widgets = disk_cfg.get("widgets", [])
+                if isinstance(disk_widgets, list):
+                    for w in disk_widgets:
+                        if isinstance(w, dict) and is_metrics_exec_widget(w, ns.powerline_dir):
+                            tokens = shlex.split(w["cmd"])
+                            if (
+                                len(tokens) >= 2
+                                and _is_executable_cmd(tokens[0])
+                                and tokens[-1] == expected_metrics_path
+                            ):
+                                disk_exec_ok = True
+                                disk_exec_py = tokens[0]
+                                break
             except ValueError:
                 disk_exec_ok = False
 
@@ -1150,11 +1482,12 @@ def _check_status(ns: argparse.Namespace) -> dict[str, Any]:
     }
     if _is_git_checkout():
         trusted = settings_val.get("trustedWorkspaces")
-        settings_trusted = (
-            trusted.count(str(REPO_ROOT)) == 1
-            if isinstance(trusted, list)
-            else "trustedWorkspaces" in settings_val
-        )
+        if isinstance(trusted, list):
+            repo_resolved = REPO_ROOT.resolve()
+            matching_tw = [w for w in trusted if _is_matching_workspace_entry(w, repo_resolved)]
+            settings_trusted = len(matching_tw) >= 1
+        else:
+            settings_trusted = "trustedWorkspaces" in settings_val
     else:
         settings_trusted = True
 
@@ -1292,6 +1625,7 @@ def _record_manifest(
     pre_settings: dict[str, Any],
     settings_existed: bool,
     desired_settings: dict[str, Any],
+    trusted_workspace: str | None,
     deployed_records: list[dict[str, Any]],
     links: dict[Path, Path],
     console_script_path: str | None,
@@ -1314,9 +1648,13 @@ def _record_manifest(
 
     pre_trusted = orig_records.get("trustedWorkspaces", {}).get("value") if orig_records.get("trustedWorkspaces", {}).get("exists") else []
     added_trusted = []
-    if _is_git_checkout() and isinstance(desired_settings.get("trustedWorkspaces"), list):
-        if not isinstance(pre_trusted, list) or str(REPO_ROOT) not in pre_trusted:
-            added_trusted = [str(REPO_ROOT)]
+    if _is_git_checkout() and isinstance(desired_settings.get("trustedWorkspaces"), list) and trusted_workspace:
+        repo_resolved = REPO_ROOT.resolve()
+        pre_has_repo = isinstance(pre_trusted, list) and any(
+            _is_matching_workspace_entry(w, repo_resolved) for w in pre_trusted
+        )
+        if not pre_has_repo:
+            added_trusted = [trusted_workspace]
 
     prev_shells = _manifest_shells_map(existing_manifest)
     merged_shells: dict[str, bool] = {str(p): created for p, created in prev_shells.items()}
@@ -1350,7 +1688,8 @@ def _record_manifest(
         "installed_at": installed_at,
         "repo_root": str(REPO_ROOT),
         "gemini_home": str(ns.gemini_home),
-        "powerline_dir": str(ns.powerline_dir.resolve()),
+        "powerline_dir": str(ns.powerline_dir),
+        "powerline_dir_real": str(ns.powerline_dir.resolve()),
         "local_bin": str(ns.local_bin),
         "bashrc": str(ns.bashrc),
         "zshrc": str(ns.zshrc),
@@ -1372,6 +1711,8 @@ def _record_manifest(
         "shell_files": shell_entries,
         "shell_wrapper_enabled": wrapper_enabled,
     }
+    if trusted_workspace is not None:
+        manifest["trusted_workspace"] = trusted_workspace
     if wrapper_enabled:
         manifest["primary_shell_rc"] = str(_primary_rc_path(ns))
     if console_script_path is not None:
@@ -1410,21 +1751,25 @@ def cmd_install(ns: argparse.Namespace) -> int:
         settings_file,
         pre_settings,
         desired_settings,
+        trusted_workspace,
         links,
         manifest_links,
         console_script_path,
         task_links,
         rcs,
+        legacy_rc_cleanups,
         with_wrapper,
         existing_manifest,
     ) = _plan_install(ns)
     settings_existed = settings_file.exists()
+    adopt_legacy = bool(getattr(ns, "adopt_legacy", False))
 
     _ensure_repo_exec_bits()
     if console_script_path is not None:
         cs_path = Path(console_script_path)
-        if not os.access(cs_path, os.X_OK):
-            cs_path.chmod(0o755)
+        if not cs_path.is_symlink() or _is_owned_asset_target(cs_path.resolve()):
+            if not os.access(cs_path, os.X_OK):
+                cs_path.resolve().chmod(0o755)
 
     directory_path(ns.state_root)
     ns.state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1445,7 +1790,10 @@ def cmd_install(ns: argparse.Namespace) -> int:
         atomic_write(settings_file, json_bytes(desired_settings), mode)
 
     for target, source in links.items():
-        atomic_symlink(target, source, manifest_links=manifest_links)
+        atomic_symlink(target, source, manifest_links=manifest_links, adopt_legacy=adopt_legacy)
+
+    for path, (text, mode) in legacy_rc_cleanups.items():
+        atomic_write(path, text.encode("utf-8"), mode)
 
     for path, (text, mode, _) in rcs.items():
         atomic_write(path, text.encode("utf-8"), mode)
@@ -1460,6 +1808,7 @@ def cmd_install(ns: argparse.Namespace) -> int:
         pre_settings,
         settings_existed,
         desired_settings,
+        trusted_workspace,
         deployed_records,
         links,
         console_script_path,
@@ -1583,18 +1932,34 @@ def cmd_uninstall(ns: argparse.Namespace) -> int:
                 )
         else:
             if isinstance(manifest.get("settings_path"), str):
-                settings_file = Path(manifest["settings_path"])
+                settings_file = _norm_abs(manifest["settings_path"])
             if isinstance(manifest.get("gemini_home"), str):
-                ns.gemini_home = Path(manifest["gemini_home"])
+                ns.gemini_home = _norm_abs(manifest["gemini_home"])
 
         recorded_pl = _manifest_powerline_dir(manifest)
         if getattr(ns, "_explicit_powerline_dir", False):
-            if recorded_pl is not None and ns.powerline_dir.resolve() != recorded_pl:
+            if recorded_pl is not None and ns.powerline_dir.resolve() != recorded_pl.resolve():
                 raise ValueError(
                     f"uninstall target powerline_dir differs from manifest: {ns.powerline_dir} != {recorded_pl}"
                 )
         elif recorded_pl is not None:
             ns.powerline_dir = recorded_pl
+
+        _validate_manifest_powerline_real(
+            manifest,
+            ns.powerline_dir,
+            f"uninstall target powerline_dir differs from manifest: {ns.powerline_dir.resolve()} != {manifest.get('powerline_dir_real') or recorded_pl}",
+        )
+
+        expected_pl_real = ns.powerline_dir.resolve()
+        for entry in manifest.get("deployed_files", []):
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                continue
+            entry_parent_real = Path(entry["path"]).expanduser().parent.resolve()
+            if entry_parent_real != expected_pl_real:
+                raise ValueError(
+                    f"uninstall deployed file path differs from powerline_dir: {entry_parent_real} != {expected_pl_real}"
+                )
 
         recorded_bin = manifest.get("local_bin")
         if getattr(ns, "_explicit_local_bin", False):
@@ -1665,7 +2030,17 @@ def cmd_uninstall(ns: argparse.Namespace) -> int:
         tw_orig = orig.get("trustedWorkspaces", {})
         added_tw = applied.get("trustedWorkspaces_added", [])
         if isinstance(updated.get("trustedWorkspaces"), list) and added_tw:
-            filtered = [w for w in updated["trustedWorkspaces"] if w not in added_tw]
+            repo_resolved = REPO_ROOT.resolve()
+            orig_tw_list = tw_orig.get("value") if tw_orig.get("exists") and isinstance(tw_orig.get("value"), list) else []
+            orig_had_repo = any(_is_matching_workspace_entry(w, repo_resolved) for w in orig_tw_list)
+            if orig_had_repo:
+                filtered = [w for w in updated["trustedWorkspaces"] if w not in added_tw]
+            else:
+                filtered = [
+                    w
+                    for w in updated["trustedWorkspaces"]
+                    if w not in added_tw and not _is_matching_workspace_entry(w, repo_resolved)
+                ]
             if not tw_orig.get("exists") and not filtered:
                 updated.pop("trustedWorkspaces", None)
             else:
@@ -1811,7 +2186,7 @@ def cmd_uninstall(ns: argparse.Namespace) -> int:
     bootstrap_removed = False
     preserved_bootstrap_checkout: str | None = None
     if isinstance(manifest, dict) and isinstance(manifest.get("bootstrap_checkout"), str):
-        checkout = Path(manifest["bootstrap_checkout"])
+        checkout = _norm_abs(manifest["bootstrap_checkout"])
         marker = checkout / ".better-agy-bootstrap"
         if checkout.is_dir() and not checkout.is_symlink() and marker.is_file() and not marker.is_symlink():
             if _is_bootstrap_checkout_clean(checkout):
@@ -1851,7 +2226,12 @@ def cmd_uninstall(ns: argparse.Namespace) -> int:
 
 
 def cmd_sync_config(ns: argparse.Namespace) -> int:
-    _inherit_manifest_paths(ns)
+    manifest = _inherit_manifest_paths(ns)
+    _validate_manifest_powerline_real(
+        manifest,
+        ns.powerline_dir,
+        f"sync-config target powerline_dir differs from manifest: {ns.powerline_dir.resolve()} != {(manifest or {}).get('powerline_dir_real') or _manifest_powerline_dir(manifest)}",
+    )
     directory_path(ns.powerline_dir)
     source = ns.powerline_dir / "statusline.config.json"
     cfg = read_object(source)
@@ -1896,7 +2276,12 @@ def cmd_preset(ns: argparse.Namespace) -> int:
                 cur = json.dumps(ch["current"]) if ch["current_exists"] else "<unset>"
                 print(f"  {ch['key']:<26} [{ch['action']:<9}] {cur} -> {json.dumps(ch['target'])}")
         return 0
-    _inherit_manifest_paths(ns)
+    manifest = _inherit_manifest_paths(ns)
+    _validate_manifest_powerline_real(
+        manifest,
+        ns.powerline_dir,
+        f"preset target powerline_dir differs from manifest: {ns.powerline_dir.resolve()} != {(manifest or {}).get('powerline_dir_real') or _manifest_powerline_dir(manifest)}",
+    )
     if action == "apply":
         res = apply_preset(
             ns.name,
@@ -1942,14 +2327,39 @@ def cmd_preset(ns: argparse.Namespace) -> int:
     raise ValueError(f"unknown preset action: {action}")
 
 
+def _task_entry_matches_repo(item: dict[str, str], target_str: str, repo_resolved: Path) -> bool:
+    if item.get("link") == target_str:
+        return True
+    for raw_repo in (item.get("repo_realpath", ""), item.get("repo", "")):
+        raw_repo = raw_repo.strip() if isinstance(raw_repo, str) else ""
+        if not raw_repo:
+            continue
+        try:
+            if Path(raw_repo).expanduser().resolve() == repo_resolved:
+                return True
+        except (OSError, RuntimeError):
+            pass
+    raw_link = item.get("link", "")
+    if isinstance(raw_link, str) and raw_link.strip():
+        link_path = Path(raw_link).expanduser()
+        if link_path.name == "agy-task" and link_path.parent.name == "skills" and link_path.parent.parent.name == ".agents":
+            try:
+                if link_path.parent.parent.parent.resolve() == repo_resolved:
+                    return True
+            except (OSError, RuntimeError):
+                pass
+    return False
+
+
 def _update_task_tracking(ns: argparse.Namespace, target: Path, repo: Path, *, add: bool) -> None:
     directory_path(ns.state_root)
     entries = _read_task_links(ns.state_root) if ns.state_root.exists() else []
     target_str = str(target)
+    repo_resolved = repo.resolve()
     if add:
         entries = _merge_task_entries(entries, [_task_link_entry(target, repo)])
     else:
-        entries = [item for item in entries if item["link"] != target_str]
+        entries = [item for item in entries if not _task_entry_matches_repo(item, target_str, repo_resolved)]
     _write_task_links(ns.state_root, entries)
 
     manifest_path = ns.state_root / "install-manifest.json"
@@ -1960,7 +2370,7 @@ def _update_task_tracking(ns: argparse.Namespace, target: Path, repo: Path, *, a
             if add:
                 current = _merge_task_entries(current, [_task_link_entry(target, repo)])
             else:
-                current = [item for item in current if item["link"] != target_str]
+                current = [item for item in current if not _task_entry_matches_repo(item, target_str, repo_resolved)]
             manifest["task_links"] = current
             atomic_write(manifest_path, json_bytes(manifest), 0o600)
 
@@ -2035,6 +2445,7 @@ def _add_install_flags(parser: argparse.ArgumentParser, *, suppress_defaults: bo
     parser.add_argument("--debug-payload", action="store_true", **d_false)
     parser.add_argument("--reset-statusline-config", action="store_true", **d_false)
     parser.add_argument("--bootstrap-checkout", type=Path, **d_none)
+    parser.add_argument("--adopt-legacy", action="store_true", **d_false)
     parser.add_argument("--json", action="store_true", **d_false)
 
 

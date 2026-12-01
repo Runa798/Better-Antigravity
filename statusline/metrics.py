@@ -13,13 +13,9 @@ Never modifies any database, never raises unhandled errors, and outputs nothing
 before the first model step completes so the widget hides cleanly.
 """
 
-import json
 import os
-from pathlib import Path
 import re
-import sqlite3
 import sys
-from urllib.parse import quote
 
 _DEFAULT_CONVERSATIONS_DIR = os.path.join(
     os.path.expanduser("~"), ".gemini", "antigravity-cli", "conversations"
@@ -31,6 +27,22 @@ RATE_WINDOW = 10
 CACHE_WINDOW = 5
 UUID_RE = re.compile(r"^[0-9a-fA-F-]+$")
 TRANSCRIPT_ID_RE = re.compile(r"/brain/([0-9a-fA-F-]{8,64})/")
+_STEPS_SQL = (
+    "SELECT metadata FROM steps "
+    "WHERE step_type = 15 AND metadata IS NOT NULL "
+    "ORDER BY idx DESC LIMIT 30"
+)
+
+
+def _expand_base_dir(raw_path: str) -> str:
+    """Expand ~ and strip trailing separators without collapsing symlink/.. segments."""
+    expanded = os.path.expanduser(raw_path)
+    seps = os.sep + (os.altsep or "")
+    drive, tail = os.path.splitdrive(expanded)
+    stripped_tail = tail.rstrip(seps)
+    if not stripped_tail and tail:
+        return drive + tail[0]
+    return drive + stripped_tail
 
 
 def resolve_conversations_dir() -> str:
@@ -40,17 +52,19 @@ def resolve_conversations_dir() -> str:
         return env_dir
     if CONVERSATIONS_DIR != _DEFAULT_CONVERSATIONS_DIR:
         return CONVERSATIONS_DIR
-    gemini_home = (
-        os.environ.get("BETTER_AGY_GEMINI_HOME", "").strip()
-        or os.environ.get("GEMINI_HOME", "").strip()
-    )
-    if gemini_home:
-        base = Path(gemini_home).expanduser()
-        if base.name == ".gemini" or (
-            not (base / ".gemini").exists() and (base / "antigravity-cli").exists()
+    better_gemini_home = os.environ.get("BETTER_AGY_GEMINI_HOME", "").strip()
+    if better_gemini_home:
+        base = _expand_base_dir(better_gemini_home)
+        return os.path.join(base, ".gemini", "antigravity-cli", "conversations")
+    legacy_gemini_home = os.environ.get("GEMINI_HOME", "").strip()
+    if legacy_gemini_home:
+        base = _expand_base_dir(legacy_gemini_home)
+        if os.path.basename(base) == ".gemini" or (
+            not os.path.exists(os.path.join(base, ".gemini"))
+            and os.path.exists(os.path.join(base, "antigravity-cli"))
         ):
-            return str(base / "antigravity-cli" / "conversations")
-        return str(base / ".gemini" / "antigravity-cli" / "conversations")
+            return os.path.join(base, "antigravity-cli", "conversations")
+        return os.path.join(base, ".gemini", "antigravity-cli", "conversations")
     return os.path.join(
         os.path.expanduser("~"), ".gemini", "antigravity-cli", "conversations"
     )
@@ -58,23 +72,27 @@ def resolve_conversations_dir() -> str:
 
 def _is_zh_output() -> bool:
     explicit = os.environ.get("BETTER_AGY_LANG", "").strip().lower()
-    if explicit:
+    if explicit and explicit != "auto":
         return explicit.startswith("zh")
+    cfg_path = os.path.join(
+        os.path.dirname(os.path.realpath(__file__)), "statusline.config.json"
+    )
+    try:
+        import json
+
+        with open(cfg_path, "r", encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        if isinstance(cfg, dict):
+            raw_lang = cfg.get("language")
+            lang = raw_lang.strip().lower() if isinstance(raw_lang, str) else ""
+            if lang and lang != "auto":
+                return lang.startswith("zh")
+    except (OSError, ValueError):
+        pass
     env_locale = (
         os.environ.get("LC_ALL", "").strip() or os.environ.get("LANG", "").strip()
     ).lower()
-    if env_locale.startswith("zh"):
-        return True
-    cfg_path = Path(__file__).resolve().parent / "statusline.config.json"
-    try:
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        if isinstance(cfg, dict):
-            lang = str(cfg.get("language") or "").strip().lower()
-            if lang.startswith("zh"):
-                return True
-    except (OSError, ValueError):
-        pass
-    return False
+    return env_locale.startswith("zh")
 
 
 def decode_pb(buf: bytes) -> dict:
@@ -181,38 +199,27 @@ def extract_conversation_id(payload: dict) -> str | None:
 
 
 def query_recent_steps(db_path: str) -> list[bytes]:
-    conn = None
+    import sqlite3
+    from urllib.parse import quote
+
     uri_path = quote(str(db_path), safe="/:")
-    try:
-        conn = sqlite3.connect(f"file:{uri_path}?mode=ro", uri=True, timeout=0.1)
-        rows = conn.execute(
-            "SELECT metadata FROM steps "
-            "WHERE step_type = 15 AND metadata IS NOT NULL "
-            "ORDER BY idx DESC LIMIT 30"
-        ).fetchall()
-        return [r[0] for r in rows if isinstance(r[0], (bytes, bytearray))]
-    except sqlite3.Error:
+    for query_suffix in ("mode=ro", "mode=ro&immutable=1"):
+        conn = None
         try:
-            if conn is not None:
-                conn.close()
-                conn = None
             conn = sqlite3.connect(
-                f"file:{uri_path}?mode=ro&immutable=1", uri=True, timeout=0.1
+                f"file:{uri_path}?{query_suffix}", uri=True, timeout=0.1
             )
-            rows = conn.execute(
-                "SELECT metadata FROM steps "
-                "WHERE step_type = 15 AND metadata IS NOT NULL "
-                "ORDER BY idx DESC LIMIT 30"
-            ).fetchall()
+            rows = conn.execute(_STEPS_SQL).fetchall()
             return [r[0] for r in rows if isinstance(r[0], (bytes, bytearray))]
         except sqlite3.Error:
-            return []
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            continue
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    return []
 
 
 def compute_metrics(payload: dict) -> tuple[str | None, str | None]:
@@ -316,18 +323,19 @@ def main() -> int:
         raw = sys.stdin.read().lstrip("\ufeff").strip()
         if not raw:
             return 0
+        import json
+
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             return 0
         rate_str, cache_str = compute_metrics(payload)
         width = payload.get("terminal_width")
         compact = isinstance(width, (int, float)) and 0 < width < 95
-        zh = _is_zh_output()
-        cache_word = "缓存" if zh else "Cache"
         parts = []
         if rate_str:
             parts.append(rate_str if compact else f"⚡ {rate_str}")
         if cache_str:
+            cache_word = "缓存" if _is_zh_output() else "Cache"
             parts.append(f"{cache_word} {cache_str}" if compact else f"🎯 {cache_word}: {cache_str}")
         if parts:
             sys.stdout.write(" · ".join(parts) + "\n")

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "better-antigravity-cli"
-version = "1.0.0"
+version = "1.0.1"
 description = "Observability statusline, interactive session picker, safe terminal presets, and verified task continuity for Antigravity CLI"
 readme = "README.md"
 license = { text = "AGPL-3.0-or-later" }

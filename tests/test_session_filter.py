@@ -2,10 +2,11 @@
 """Isolated native-index, bilingual PTY, wrapper routing, and interception tests."""
 import sys
 sys.dont_write_bytecode = True
-from contextlib import closing
+from contextlib import closing, nullcontext, redirect_stdout
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import subprocess
 import tempfile
 import termios
 import time
+from types import SimpleNamespace
 import unicodedata
 import unittest
 from unittest import mock
@@ -154,6 +156,33 @@ class Fixture(unittest.TestCase):
         )
         fake_agy.chmod(0o755)
         return bin_dir, fake_agy, out_file
+
+    def _outcome_failure_count(self) -> int:
+        outcome = getattr(self, "_outcome", None)
+        result = getattr(outcome, "result", None) if outcome is not None else None
+        outcome_errors = sum(
+            1
+            for item in (getattr(outcome, "errors", ()) or ())
+            if (item[1] if isinstance(item, tuple) and len(item) >= 2 else item) is not None
+        )
+        return (
+            len(getattr(result, "failures", ()) or ())
+            + len(getattr(result, "errors", ()) or ())
+            + outcome_errors
+        )
+
+    def _track_pty(self, process):
+        baseline = self._outcome_failure_count()
+
+        def _cleanup():
+            outcome = getattr(self, "_outcome", None)
+            prior_failed = self._outcome_failure_count() > baseline or bool(
+                getattr(outcome, "expectedFailure", None)
+            )
+            process.close(check=not prior_failed)
+
+        self.addCleanup(_cleanup)
+        return process
 
 
 class DiscoveryTests(Fixture):
@@ -366,6 +395,163 @@ class DiscoveryTests(Fixture):
         self.assertEqual(list(self.state.glob(".session-type-*")), [])
         self.assertEqual((file_hash(self.db), file_hash(ann), file_hash(self.history)), before)
 
+    def test_symlink_project_and_workspace_aliases_match_equivalently(self):
+        real_root = self.root / "real-root"
+        real_proj = real_root / "proj"
+        (real_proj / ".git").mkdir(parents=True)
+        (real_proj / "sub").mkdir()
+        alias_root = self.root / "alias-root"
+        alias_root.symlink_to(real_root)
+        alias_proj = alias_root / "proj"
+        direct_alias = self.root / "direct-alias"
+        direct_alias.symlink_to(real_proj)
+        sub_alias = self.root / "sub-alias"
+        sub_alias.symlink_to(real_proj / "sub")
+
+        self.add("real-exact", title="real exact", workspace_uris=json.dumps([real_proj.as_uri()]))
+        self.add("alias-exact", title="alias exact", workspace_uris=json.dumps([alias_proj.as_uri() + "/"]))
+        self.add("direct-sub", title="direct sub", workspace_uris=json.dumps([(direct_alias / "sub").as_uri()]))
+        self.add("outside", title="outside", workspace_uris=json.dumps([self.other.as_uri()]))
+
+        for cwd in (real_proj, alias_proj, direct_alias, sub_alias):
+            with self.subTest(cwd=cwd):
+                rows = self.by_id(cwd=cwd)
+                self.assertTrue(rows["real-exact"]["exact_match"])
+                self.assertTrue(rows["alias-exact"]["exact_match"])
+                self.assertTrue(rows["direct-sub"]["subpath_match"])
+                self.assertFalse(rows["outside"]["in_project"])
+                self.assertEqual(rows["alias-exact"]["workspace_paths"], [str(alias_proj)])
+                self.assertEqual(rows["real-exact"]["workspace_paths"], [str(real_proj)])
+
+        self.assertEqual(self.sf.resolve_project_root(sub_alias).resolve(), real_proj.resolve())
+        self.assertEqual(self.sf.resolve_project_root(alias_proj / "sub"), alias_proj)
+        plain_alias = alias_root / "plain"
+        plain_alias.mkdir()
+        with mock.patch.object(Path, "is_dir", return_value=False), mock.patch.object(Path, "is_file", return_value=False):
+            self.assertEqual(self.sf.resolve_project_root(plain_alias), plain_alias)
+
+    def test_resolve_project_root_prevents_parent_git_shadow_and_follows_dotdot_traversal(self):
+        outer_with_git = self.root / "outer-with-git"
+        (outer_with_git / ".git").mkdir(parents=True)
+        (outer_with_git / "other" / ".git").mkdir(parents=True)
+
+        repo = self.root / "real-repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "sub" / "deep").mkdir(parents=True)
+        (repo / "other").mkdir()
+
+        sub_link = outer_with_git / "link"
+        sub_link.symlink_to(repo / "sub")
+        repo_alias = outer_with_git / "repo-alias"
+        repo_alias.symlink_to(repo)
+
+        # Physical .git of symlink target wins; outer .git must never shadow it.
+        self.assertEqual(self.sf.resolve_project_root(sub_link), repo.resolve())
+        self.assertEqual(self.sf.resolve_project_root(sub_link / "deep"), repo.resolve())
+        # Valid unshadowed repo alias preserves its logical alias spelling.
+        self.assertEqual(self.sf.resolve_project_root(repo_alias / "sub"), repo_alias)
+
+        # `..` after symlink follows OS traversal (`link` -> repo/sub, `..` -> repo), not lexical abspath.
+        self.assertEqual(self.sf.resolve_project_root(sub_link / ".." / "other"), repo.resolve())
+        (repo / "other" / ".git").mkdir()
+        self.assertEqual(self.sf.resolve_project_root(sub_link / ".." / "other"), (repo / "other").resolve())
+
+        with mock.patch.object(Path, "is_dir", return_value=False), mock.patch.object(Path, "is_file", return_value=False):
+            self.assertEqual(self.sf.resolve_project_root(sub_link / ".." / "other"), (repo / "other").resolve())
+
+    def test_canonical_path_skips_remote_urls_and_history_matches_symlinked_workspaces(self):
+        real_proj = self.root / "real-hist-proj"
+        (real_proj / ".git").mkdir(parents=True)
+        alias_proj = self.root / "alias-hist-proj"
+        alias_proj.symlink_to(real_proj)
+
+        prev_cwd = os.getcwd()
+        os.chdir(self.project)
+        self.addCleanup(os.chdir, prev_cwd)
+
+        remote_uri = "vscode-remote://ssh-remote+box/remote/workspace"
+        self.assertEqual(self.sf._canonical_path(remote_uri), remote_uri)
+        self.assertFalse(self.sf._canonical_path(remote_uri).startswith(str(self.project)))
+
+        self.add("remote-ws", title="remote", workspace_uris=json.dumps(["vscode-remote://ssh-remote+box" + str(self.project / "sub")]))
+        self.add("remote-rel", title="remote2", workspace_uris=json.dumps([remote_uri]))
+        self.add("sym-hist-1", preview="via symlink prompt", workspace_uris=json.dumps([real_proj.as_uri()]))
+        self.hist(workspace=str(alias_proj), display="via symlink prompt")
+        self.add("sym-hist-2", preview="via real prompt", workspace_uris=json.dumps([alias_proj.as_uri()]))
+        self.hist(workspace=str(real_proj), display="via real prompt")
+
+        for cwd in (self.project, real_proj, alias_proj, self.other):
+            with self.subTest(cwd=cwd):
+                rows = self.by_id(cwd=cwd)
+                self.assertFalse(rows["remote-ws"]["in_project"])
+                self.assertFalse(rows["remote-ws"]["exact_match"])
+                self.assertFalse(rows["remote-ws"]["subpath_match"])
+                self.assertFalse(rows["remote-rel"]["in_project"])
+                self.assertEqual(rows["sym-hist-1"]["type"], "main")
+                self.assertEqual(rows["sym-hist-2"]["type"], "main")
+
+    def test_annotations_fallback_when_scandir_raises_permission_error(self):
+        self.add("ann-fallback", preview="body", parent_conversation_id="parent-1")
+        ann = self.native / "annotations/ann-fallback.pbtxt"
+        ann.write_text('starred: true\npinned: true\ntags: "session:main"\n', encoding="utf-8")
+
+        with mock.patch("os.scandir", side_effect=PermissionError("denied")):
+            rows = self.by_id()
+
+        self.assertTrue(rows["ann-fallback"]["starred"])
+        self.assertTrue(rows["ann-fallback"]["pinned"])
+        self.assertEqual(rows["ann-fallback"]["tags"], ["session:main"])
+        self.assertEqual(rows["ann-fallback"]["type"], "main")
+
+    def test_symlinked_worktree_gitdir_and_remote_file_uri(self):
+        gitdir = self.project / ".git/worktrees/feature"
+        gitdir.mkdir(parents=True)
+
+        wt_link_target = self.root / "wt-link"
+        wt_link_target.symlink_to(gitdir)
+        wt_via_link = self.root / "wt-via-link"
+        (wt_via_link / "src").mkdir(parents=True)
+        (wt_via_link / ".git").write_text("gitdir: ../wt-link\n", encoding="utf-8")
+
+        other_wt = self.other / ".git/worktrees/alias"
+        other_wt.parent.mkdir(parents=True)
+        other_wt.symlink_to(gitdir)
+        wt_via_other_alias = self.root / "wt-via-other-alias"
+        wt_via_other_alias.mkdir()
+        (wt_via_other_alias / ".git").write_text("gitdir: ../other/.git/worktrees/alias\n", encoding="utf-8")
+
+        submod_target = self.project / ".git/modules/submod"
+        submod_target.mkdir(parents=True)
+        submod_link = self.root / "submod-link"
+        submod_link.symlink_to(submod_target)
+        submod = self.root / "submod"
+        submod.mkdir()
+        (submod / ".git").write_text("gitdir: ../submod-link\n", encoding="utf-8")
+
+        self.assertEqual(self.sf.resolve_project_root(wt_via_link).resolve(), self.project.resolve())
+        self.assertEqual(self.sf.resolve_project_root(wt_via_link / "src").resolve(), self.project.resolve())
+        self.assertEqual(self.sf.resolve_project_root(wt_via_other_alias).resolve(), self.project.resolve())
+        self.assertEqual(self.sf.resolve_project_root(submod).resolve(), submod.resolve())
+
+        remote_file = "file://buildbox" + str(self.project)
+        self.assertEqual(self.sf.normalize_path(remote_file + "/"), remote_file)
+        self.assertEqual(self.sf._canonical_path(remote_file), remote_file)
+        self.assertEqual(self.sf.normalize_path("file://localhost" + str(self.project) + "/"), str(self.project))
+        self.assertEqual(self.sf.normalize_path("file://LOCALHOST" + str(self.project)), str(self.project))
+
+        self.add("remote-file-exact", title="remote file", workspace_uris=json.dumps([remote_file]))
+        self.add("remote-file-sub", title="remote file sub", workspace_uris=json.dumps([remote_file + "/sub"]))
+        self.add("local-host-file", title="localhost file", workspace_uris=json.dumps(["file://localhost" + str(self.project) + "/"]))
+
+        for cwd in (self.project, self.other):
+            with self.subTest(cwd=cwd):
+                rows = self.by_id(cwd=cwd)
+                self.assertFalse(rows["remote-file-exact"]["in_project"])
+                self.assertFalse(rows["remote-file-exact"]["exact_match"])
+                self.assertFalse(rows["remote-file-exact"]["subpath_match"])
+                self.assertFalse(rows["remote-file-sub"]["in_project"])
+                self.assertEqual(rows["local-host-file"]["exact_match"], cwd == self.project)
+
 
 class CLITests(Fixture):
     def test_parent_cwd_list_main_and_show_preserve_cross_project_types(self):
@@ -413,7 +599,12 @@ class CLITests(Fixture):
 
     def test_piped_picker_with_inherited_controlling_terminal(self):
         harness = (
-            "import os,subprocess,sys\n"
+            "import fcntl,os,subprocess,sys,termios\n"
+            "if hasattr(termios,'TIOCSCTTY'):\n"
+            "    try:\n"
+            "        fcntl.ioctl(0,termios.TIOCSCTTY,0)\n"
+            "    except OSError:\n"
+            "        pass\n"
             "with open(os.ttyname(0),'r+b',buffering=0), open('/dev/tty','r+b',buffering=0):\n"
             "    print('CONTROLLING_TTY_AVAILABLE',flush=True)\n"
             "    result=subprocess.run(sys.argv[1:],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=3)\n"
@@ -513,22 +704,262 @@ class CLITests(Fixture):
         explicit = subprocess.run([str(HERE / "bin/agy-sessions"), "list", "--type", "headless", "--json"], env=self.env, cwd=self.project, capture_output=True, text=True, timeout=6)
         self.assertEqual(json.loads(explicit.stdout)["count"], 1)
 
+    def test_agy_sessions_flag_defaults_to_list_for_noninteractive_and_limit(self):
+        self.seed()
+        flag_json = subprocess.run(
+            [str(HERE / "bin/agy-sessions"), "--current", "--type", "main", "--json"],
+            env=self.env,
+            cwd=self.project,
+            capture_output=True,
+            text=True,
+            timeout=6,
+        )
+        self.assertEqual(flag_json.returncode, 0, flag_json.stderr)
+        data = json.loads(flag_json.stdout)
+        self.assertEqual(data["count"], 2)
+        self.assertEqual({row["conversation_id"] for row in data["sessions"]}, {"main-1111", "main-2222"})
+
+        limit_non_tty = subprocess.run(
+            [str(HERE / "bin/agy-sessions"), "--limit", "1"],
+            env=self.env,
+            cwd=self.project,
+            capture_output=True,
+            text=True,
+            timeout=6,
+        )
+        self.assertEqual(limit_non_tty.returncode, 0, limit_non_tty.stderr)
+        self.assertEqual(len(limit_non_tty.stdout.splitlines()), 2)
+
+    def test_check_transcript_lazy_probing_in_discover_and_cli(self):
+        self.seed()
+        transcript = self.native / "brain/main-1111/.system_generated/logs/transcript.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("{}\n", encoding="utf-8")
+
+        default_rows = self.by_id()
+        self.assertTrue(default_rows["main-1111"]["transcript_exists"])
+        self.assertFalse(default_rows["main-2222"]["transcript_exists"])
+
+        fast_rows = {
+            row["conversation_id"]: row
+            for row in self.sf.discover_sessions(self.home, self.state, self.project, check_transcript=False)
+        }
+        self.assertEqual(set(fast_rows), set(default_rows))
+        self.assertFalse(fast_rows["main-1111"]["transcript_exists"])
+        self.assertEqual(fast_rows["main-1111"]["transcript_path"], str(transcript))
+
+        probed_transcripts = []
+        orig_is_file = Path.is_file
+
+        def spy_is_file(path_obj):
+            if path_obj.name == "transcript.jsonl":
+                probed_transcripts.append(str(path_obj))
+            return orig_is_file(path_obj)
+
+        with mock.patch.object(Path, "is_file", spy_is_file):
+            # Table list skips transcript probing completely
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    self.sf.main(["list", "--gemini-home", str(self.home), "--state-root", str(self.state), "--cwd", str(self.project)]),
+                    0,
+                )
+            self.assertEqual(probed_transcripts, [])
+
+            # JSON list probes only the returned slice (limit 1)
+            probed_transcripts.clear()
+            res_json = self.cli("list", "--current", "--type", "main", "--limit", "1", "--json")
+            self.assertEqual(res_json.returncode, 0, res_json.stderr)
+            self.assertTrue(json.loads(res_json.stdout)["sessions"][0]["transcript_exists"])
+
+            out_json = io.StringIO()
+            with redirect_stdout(out_json):
+                self.assertEqual(
+                    self.sf.main(["list", "--current", "--type", "main", "--limit", "1", "--json", "--gemini-home", str(self.home), "--state-root", str(self.state), "--cwd", str(self.project)]),
+                    0,
+                )
+            self.assertTrue(json.loads(out_json.getvalue())["sessions"][0]["transcript_exists"])
+            self.assertEqual(probed_transcripts, [str(transcript)])
+
+            # Show probes only the selected session
+            probed_transcripts.clear()
+            show_json = io.StringIO()
+            with redirect_stdout(show_json):
+                self.assertEqual(
+                    self.sf.main(["show", "main-111", "--json", "--gemini-home", str(self.home), "--state-root", str(self.state), "--cwd", str(self.project)]),
+                    0,
+                )
+            self.assertTrue(json.loads(show_json.getvalue())["transcript_exists"])
+            self.assertEqual(probed_transcripts, [str(transcript)])
+
+    def test_list_relative_project_resolves_against_cwd_and_preserves_nonlocal_projects(self):
+        work = self.root / "work"
+        repo = work / "repo"
+        (repo / ".git").mkdir(parents=True)
+        (repo / "sub").mkdir()
+        work_link = self.root / "work-link"
+        work_link.symlink_to(work)
+        decoy_repo = self.other / "repo"
+        (decoy_repo / ".git").mkdir(parents=True)
+
+        prev_cwd = os.getcwd()
+        os.chdir(self.other)
+        self.addCleanup(os.chdir, prev_cwd)
+
+        self.add("work-repo-main", title="work repo", workspace_uris=json.dumps([repo.as_uri()]))
+        self.add("work-repo-sub", title="work sub", workspace_uris=json.dumps([(repo / "sub").as_uri()]))
+        self.add("decoy-repo-main", title="decoy repo", workspace_uris=json.dumps([decoy_repo.as_uri()]))
+        self.add("remote-id-sess", title="remote id", project_id="remote-proj", workspace_uris="[]")
+        self.add("remote-uri-sess", title="remote uri", workspace_uris=json.dumps(["file://buildbox/work/repo"]))
+
+        def run_list(cwd_arg, project_arg):
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SCRIPT),
+                    "list",
+                    "--gemini-home",
+                    str(self.home),
+                    "--state-root",
+                    str(self.state),
+                    "--cwd",
+                    str(cwd_arg),
+                    "--project",
+                    project_arg,
+                    "--json",
+                ],
+                cwd=self.other,
+                env=self.env,
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            return json.loads(res.stdout)
+
+        self.assertEqual(
+            {row["conversation_id"] for row in run_list(work, "repo")["sessions"]},
+            {"work-repo-main", "work-repo-sub"},
+        )
+        self.assertEqual(
+            {row["conversation_id"] for row in run_list(work_link, "./repo")["sessions"]},
+            {"work-repo-main", "work-repo-sub"},
+        )
+        self.assertEqual(
+            {row["conversation_id"] for row in run_list(work, "remote-proj")["sessions"]},
+            {"remote-id-sess"},
+        )
+        self.assertEqual(
+            {row["conversation_id"] for row in run_list(work, "file://buildbox/work/repo")["sessions"]},
+            {"remote-uri-sess"},
+        )
+        self.assertEqual(run_list(work, "nonexistent-rel-proj")["count"], 0)
+
 
 class PTYProcess:
-    def __init__(self, command, cwd, env, width=200, height=24):
-        self.master, slave = pty.openpty()
-        self.old = termios.tcgetattr(slave)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
-        self.slave = slave
-        self.proc = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, cwd=cwd, env=env, start_new_session=True)
+    def __init__(self, command, cwd, env, width=200, height=24, grace_timeout=2.0, term_timeout=0.8):
+        self.master = None
+        self.slave = None
+        self.proc = None
         self.output = b""
-        self.drain_until(lambda: b"\x1b[H\x1b[2J" in self.output)
-        self.settle()
+        self._closed = False
+        self.forced_kill = False
+        self.grace_timeout = grace_timeout
+        self.term_timeout = term_timeout
+        master, slave = pty.openpty()
+        self.master = master
+        self.slave = slave
+        try:
+            os.set_blocking(master, False)
+            self.old = termios.tcgetattr(slave)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+            self.proc = subprocess.Popen(
+                command,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                cwd=cwd,
+                env=env,
+                start_new_session=True,
+            )
+            self.drain_until(lambda: b"\x1b[H\x1b[2J" in self.output)
+            self.settle()
+        except BaseException:
+            self.close(check=False)
+            raise
 
-    def settle(self):
-        while select.select([self.master], [], [], 0.06)[0]:
+    def _write_all(self, data, timeout=2.0, raise_on_timeout=True):
+        if self.master is None or not data:
+            return True
+        view = memoryview(data)
+        deadline = time.monotonic() + timeout
+        while view:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if raise_on_timeout:
+                    raise AssertionError(
+                        f"PTY write timed out after {timeout:.2f}s with {len(view)} bytes remaining"
+                    )
+                return False
+            try:
+                _, writable, _ = select.select([], [self.master], [], min(0.05, remaining))
+            except InterruptedError:
+                continue
+            except OSError:
+                return False
+            if not writable:
+                if self.proc is not None and self.proc.poll() is not None:
+                    return False
+                continue
+            try:
+                written = os.write(self.master, view)
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                return False
+            if written <= 0:
+                return False
+            view = view[written:]
+        return True
+
+    def _drain_until_exit(self, timeout):
+        if self.proc is None:
+            return True
+        deadline = time.monotonic() + timeout
+        while self.proc.poll() is None and time.monotonic() < deadline:
+            remaining = max(0.0, deadline - time.monotonic())
+            if self.master is not None:
+                try:
+                    if select.select([self.master], [], [], min(0.05, remaining))[0]:
+                        data = os.read(self.master, 65536)
+                        if data:
+                            self.output += data
+                            continue
+                        try:
+                            self.proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+                        except subprocess.TimeoutExpired:
+                            pass
+                        break
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError:
+                    time.sleep(min(0.02, remaining))
+            else:
+                time.sleep(min(0.02, remaining))
+        return self.proc.poll() is not None
+
+    def settle(self, timeout=2.0, interval=0.06):
+        if self.master is None:
+            return
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            remaining = min(interval, max(0.0, deadline - time.monotonic()))
+            if not select.select([self.master], [], [], remaining)[0]:
+                return
             try:
                 data = os.read(self.master, 65536)
+            except (BlockingIOError, InterruptedError):
+                continue
             except OSError:
                 return
             if not data:
@@ -540,20 +971,27 @@ class PTYProcess:
         while time.monotonic() < deadline:
             if select.select([self.master], [], [], 0.02)[0]:
                 try:
-                    self.output += os.read(self.master, 65536)
+                    data = os.read(self.master, 65536)
+                except (BlockingIOError, InterruptedError):
+                    data = None
                 except OSError:
                     break
+                if data is not None:
+                    if not data:
+                        break
+                    self.output += data
             if predicate():
                 return
             if self.proc.poll() is not None:
+                self.settle(timeout=0.2, interval=0.02)
                 break
         if not predicate():
             raise AssertionError("PTY expected output not observed: " + self.output.decode("utf-8", errors="replace")[-1500:])
 
-    def send(self, value):
+    def send(self, value, timeout=5.0):
         before = self.output.count(b"\x1b[H\x1b[2J")
-        os.write(self.master, value)
-        self.drain_until(lambda: self.output.count(b"\x1b[H\x1b[2J") > before or self.proc.poll() is not None)
+        self._write_all(value, timeout=timeout, raise_on_timeout=True)
+        self.drain_until(lambda: self.output.count(b"\x1b[H\x1b[2J") > before or self.proc.poll() is not None, timeout=timeout)
         self.settle()
 
     def frame(self):
@@ -563,27 +1001,76 @@ class PTYProcess:
     def rows(self):
         return [line for line in self.frame().splitlines() if re.match(r"^[> ] [★ ] \[(?:[主分子批]|main|branch|subagent|headless|M|B|S|H)\] ", line, re.I)]
 
-    def close(self):
-        if self.proc.poll() is None:
-            os.write(self.master, b"\x03")
+    def _kill_child(self, sig):
+        if self.proc is None or self.proc.poll() is not None:
+            return
         try:
-            self.proc.wait(timeout=6)
-            while select.select([self.master], [], [], 0.02)[0]:
-                try:
-                    data = os.read(self.master, 65536)
-                except OSError:
-                    break
-                if not data:
-                    break
-                self.output += data
-            if self.proc.returncode == 0:
-                assert termios.tcgetattr(self.slave) == self.old, "terminal attributes were not restored"
-        finally:
-            if self.proc.poll() is None:
+            os.killpg(self.proc.pid, sig)
+        except OSError:
+            pass
+        try:
+            if sig == signal.SIGTERM:
+                self.proc.terminate()
+            else:
                 self.proc.kill()
-                self.proc.wait()
-            os.close(self.master)
-            os.close(self.slave)
+        except OSError:
+            pass
+
+    def close(self, *, check=True, grace_timeout=None, term_timeout=None, kill_timeout=2.0):
+        if self._closed:
+            return
+        self._closed = True
+        grace = self.grace_timeout if grace_timeout is None else grace_timeout
+        term_wait = self.term_timeout if term_timeout is None else term_timeout
+        term_attrs = None
+        term_error = None
+        try:
+            if self.proc is not None:
+                if self.proc.poll() is None and self.master is not None:
+                    self._write_all(b"\x03", timeout=0.5, raise_on_timeout=False)
+                if self.proc.poll() is None:
+                    self._drain_until_exit(grace)
+                if self.proc.poll() is None:
+                    self.forced_kill = True
+                    self._kill_child(signal.SIGTERM)
+                    self._drain_until_exit(term_wait)
+                if self.proc.poll() is None:
+                    self.forced_kill = True
+                    self._kill_child(signal.SIGKILL)
+                    try:
+                        self.proc.wait(timeout=kill_timeout)
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
+                if self.proc.poll() is not None and not self.forced_kill:
+                    self.settle(timeout=0.2, interval=0.02)
+                    if self.proc.returncode == 0 and self.slave is not None:
+                        try:
+                            term_attrs = termios.tcgetattr(self.slave)
+                        except termios.error as exc:
+                            term_error = exc
+        finally:
+            if self.proc is not None and self.proc.poll() is None:
+                self.forced_kill = True
+                self._kill_child(signal.SIGKILL)
+                try:
+                    self.proc.wait(timeout=kill_timeout)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+            for fd_name in ("slave", "master"):
+                fd = getattr(self, fd_name, None)
+                if fd is not None:
+                    setattr(self, fd_name, None)
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+        if check:
+            if self.forced_kill:
+                raise AssertionError("PTY child did not exit cleanly and required forced kill")
+            if term_error is not None:
+                raise AssertionError(f"failed to inspect terminal attributes: {term_error}") from term_error
+            if term_attrs is not None:
+                assert term_attrs == self.old, "terminal attributes were not restored"
 
 
 class RoutingAndInterceptionTests(Fixture):
@@ -620,8 +1107,7 @@ class RoutingAndInterceptionTests(Fixture):
             self.assertFalse(out_file.exists())
 
         # 1. agyr -> current project main sessions
-        p_main = PTYProcess([str(HERE / "bin/agyr"), "--model", "FAKE-model"], self.project, env)
-        self.addCleanup(p_main.close)
+        p_main = self._track_pty(PTYProcess([str(HERE / "bin/agyr"), "--model", "FAKE-model"], self.project, env))
         self.assertEqual(len(p_main.rows()), 2)
         p_main.send(b"\r")
         p_main.close()
@@ -630,8 +1116,7 @@ class RoutingAndInterceptionTests(Fixture):
         out_file.unlink()
 
         # 2. agyb -> current project branch sessions
-        p_branch = PTYProcess([str(HERE / "bin/agyb")], self.project, env)
-        self.addCleanup(p_branch.close)
+        p_branch = self._track_pty(PTYProcess([str(HERE / "bin/agyb")], self.project, env))
         self.assertEqual(len(p_branch.rows()), 1)
         self.assertIn("branch-1", p_branch.rows()[0])
         p_branch.send(b"\r")
@@ -641,8 +1126,7 @@ class RoutingAndInterceptionTests(Fixture):
         out_file.unlink()
 
         # 3. agyra -> all projects & all types
-        p_all = PTYProcess([str(HERE / "bin/agyra")], self.project, env)
-        self.addCleanup(p_all.close)
+        p_all = self._track_pty(PTYProcess([str(HERE / "bin/agyra")], self.project, env))
         self.assertEqual(len(p_all.rows()), 7)
         p_all.send(b"\r")
         p_all.close()
@@ -699,12 +1183,13 @@ class RoutingAndInterceptionTests(Fixture):
             self.assertFalse(out_file.exists())
 
         # Interactive resume in PTY picks session and execs native agy
-        proc = PTYProcess(
-            [sys.executable, "-B", str(SCRIPT), "intercept-exec", "--", "resume", "--model", "FAKE-model"],
-            self.project,
-            env,
+        proc = self._track_pty(
+            PTYProcess(
+                [sys.executable, "-B", str(SCRIPT), "intercept-exec", "--", "resume", "--model", "FAKE-model"],
+                self.project,
+                env,
+            )
         )
-        self.addCleanup(proc.close)
         proc.send(b"\r")
         proc.close()
         self._cleanups.pop()
@@ -739,6 +1224,79 @@ class RoutingAndInterceptionTests(Fixture):
         self.assertEqual(interactive_chk.returncode, 0, interactive_chk.stderr)
         self.assertTrue(json.loads(interactive_chk.stdout)["intercept"])
 
+    def test_remote_agent_and_nonlocal_project_passthrough(self):
+        self.seed()
+        bin_dir, fake_agy, out_file = self.make_fake_agy()
+        env = dict(self.env, BETTER_AGY_BIN=str(fake_agy), PATH=str(bin_dir) + os.pathsep + self.env.get("PATH", ""))
+
+        cases = [
+            (["resume", "--remote-agent", "--project", "remote-proj"], {}, ["--remote-agent", "--project", "remote-proj"]),
+            (["--remote-agent", "-r", "--project=remote-id"], {}, ["--remote-agent", "--project=remote-id"]),
+            (["resume", "--project", "remote-proj", "--remote-agent"], {}, ["--project", "remote-proj", "--remote-agent"]),
+            (["resume", "--remote-agent", "--project", str(self.project)], {}, ["--remote-agent", "--project", str(self.project)]),
+            (["resume", "--project", "missing-remote-proj"], {}, ["--project", "missing-remote-proj"]),
+            (["resume", "--project", str(self.project)], {"project": str(self.project)}, []),
+            (["resume", "--project", "all"], {"project": "all"}, []),
+            (["resume", "--project", "current"], {"project": "current"}, []),
+        ]
+        for argv, expected_picker, expected_remaining in cases:
+            with self.subTest(argv=argv):
+                should_pick, picker, remaining = self.sf.resolve_resume_picker_args(argv, cwd=self.project)
+                self.assertTrue(should_pick)
+                self.assertEqual(picker, expected_picker)
+                self.assertEqual(remaining, expected_remaining)
+
+        proc = self._track_pty(
+            PTYProcess(
+                [sys.executable, "-B", str(SCRIPT), "intercept-exec", "--", "resume", "--remote-agent", "--project", "remote-proj"],
+                self.project,
+                env,
+            )
+        )
+        proc.send(b"\r")
+        proc.close()
+        self._cleanups.pop()
+        self.assertEqual(
+            json.loads(out_file.read_text())["argv"],
+            ["--conversation", "main-1111", "--remote-agent", "--project", "remote-proj"],
+        )
+
+    def test_resolve_resume_picker_args_resolves_relative_local_project_against_cwd(self):
+        sub_dir = self.project / "sub"
+        sub_dir.mkdir()
+        link_dir = self.root / "cwd-link"
+        link_dir.symlink_to(sub_dir)
+        (self.project / "sibling").mkdir()
+
+        prev_cwd = os.getcwd()
+        os.chdir(self.other)
+        self.addCleanup(os.chdir, prev_cwd)
+
+        cases = [
+            (["resume", "--project", "./sub"], self.project, {"project": str(sub_dir)}, []),
+            (["--resume", "--project=."], self.project, {"project": str(self.project)}, []),
+            (["resume", "--project", "../sibling"], link_dir, {"project": str((self.project / "sibling").resolve())}, []),
+            (["resume", "--remote-agent", "--project", "./sub"], self.project, {}, ["--remote-agent", "--project", "./sub"]),
+            (["resume", "--project", "missing-rel-dir"], self.project, {}, ["--project", "missing-rel-dir"]),
+        ]
+        for argv, cwd_val, expected_picker, expected_remaining in cases:
+            with self.subTest(argv=argv, cwd=cwd_val):
+                should_pick, picker, remaining = self.sf.resolve_resume_picker_args(argv, cwd=cwd_val)
+                self.assertTrue(should_pick)
+                self.assertEqual(picker, expected_picker)
+                self.assertEqual(remaining, expected_remaining)
+
+        chk = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "should-intercept", "--cwd", str(self.project), "--", "resume", "--project", "./sub"],
+            cwd=self.other,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+        self.assertEqual(json.loads(chk.stdout)["picker"], {"project": str(sub_dir)})
+
 
 class PickerPTYTests(Fixture):
     def picker(self, *args, wrapper=False, width=200, height=24, env=None):
@@ -747,9 +1305,7 @@ class PickerPTYTests(Fixture):
             if wrapper
             else [sys.executable, "-B", str(SCRIPT), "pick", "--gemini-home", str(self.home), "--state-root", str(self.state), "--cwd", str(self.project), *args]
         )
-        process = PTYProcess(command, self.project, env or self.env, width, height)
-        self.addCleanup(process.close)
-        return process
+        return self._track_pty(PTYProcess(command, self.project, env or self.env, width, height))
 
     def test_english_and_chinese_picker_labels_switch_by_locale(self):
         self.seed()
@@ -861,8 +1417,7 @@ class PickerPTYTests(Fixture):
             "print('HANDLER_RESULT '+json.dumps({'same':signal.getsignal(signal.SIGTERM) is original_handler,'cid':cid}),flush=True)\n"
         )
         for key, expected in ((b"\r", "main-1111"), (b"\x1b", None)):
-            process = PTYProcess([sys.executable, "-B", "-c", harness], self.project, self.env)
-            self.addCleanup(process.close)
+            process = self._track_pty(PTYProcess([sys.executable, "-B", "-c", harness], self.project, self.env))
             process.send(key)
             process.close()
             self._cleanups.pop()
@@ -942,12 +1497,13 @@ class PickerPTYTests(Fixture):
 
     def test_explicit_default_pick_flags_and_wrapper_tty_exec(self):
         self.seed()
-        process = PTYProcess(
-            [sys.executable, "-B", str(SCRIPT), "--type", "branch", "--gemini-home", str(self.home), "--state-root", str(self.state), "--cwd", str(self.project)],
-            self.project,
-            self.env,
+        process = self._track_pty(
+            PTYProcess(
+                [sys.executable, "-B", str(SCRIPT), "--type", "branch", "--gemini-home", str(self.home), "--state-root", str(self.state), "--cwd", str(self.project)],
+                self.project,
+                self.env,
+            )
         )
-        self.addCleanup(process.close)
         self.assertEqual(len(process.rows()), 1)
         self.assertIn("[分]", process.rows()[0])
         process.send(b"\r")
@@ -963,6 +1519,457 @@ class PickerPTYTests(Fixture):
         process.close()
         self._cleanups.pop()
         self.assertEqual(json.loads(out_file.read_text())["argv"], ["--conversation", "main-1111"])
+
+    def test_narrow_terminal_renders_cleanly_and_pty_cleanup_is_idempotent(self):
+        self.seed()
+        for width, height in ((10, 6), (4, 4)):
+            with self.subTest(width=width, height=height):
+                process = self.picker(width=width, height=height)
+                for line in process.frame().splitlines():
+                    self.assertLessEqual(self.sf.display_width(line), max(1, width - 1))
+                process.send(b"\x1b")
+                process.close()
+                process.close()  # idempotent double close must not raise EBADF
+                self._cleanups.pop()
+
+        with self.assertRaises(AssertionError):
+            PTYProcess([sys.executable, "-B", "-c", "import sys; sys.exit(1)"], self.project, self.env)
+
+        process = self.picker()
+        with mock.patch("select.select", return_value=([process.master], [], [])), mock.patch("os.read", return_value=b"x"):
+            start = time.monotonic()
+            process.settle(timeout=0.05, interval=0.01)
+            self.assertLess(time.monotonic() - start, 1.0)
+        process.send(b"\x1b")
+        process.close()
+        self._cleanups.pop()
+
+        master, slave = pty.openpty()
+        output = b""
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                [str(HERE / "bin/agy-sessions"), "--limit", "1"],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                cwd=self.project,
+                env=self.env,
+                start_new_session=True,
+            )
+            os.close(slave)
+            slave = None
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if select.select([master], [], [], 0.05)[0]:
+                    try:
+                        chunk = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    output += chunk
+                elif proc.poll() is not None:
+                    break
+            self.assertEqual(proc.wait(timeout=5), 0, output.decode("utf-8", errors="replace"))
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            if slave is not None:
+                os.close(slave)
+            os.close(master)
+        self.assertEqual(len(output.splitlines()), 2, output.decode("utf-8", errors="replace"))
+
+    def test_run_picker_sigterm_right_after_setraw_and_tcsanow_preserves_unread_input(self):
+        self.seed()
+        master, slave = pty.openpty()
+        output = b""
+        proc = None
+        try:
+            old = termios.tcgetattr(slave)
+            # Harness triggers SIGTERM immediately after tty.setraw returns, before alt-screen/loop.
+            sigterm_harness = (
+                "import os,signal,sys,termios,tty\n"
+                f"sys.path.insert(0,{str(HERE)!r})\n"
+                "import agy_session_filter as sf\n"
+                "orig_setraw=tty.setraw\n"
+                "seen=[]\n"
+                "def wrapped_setraw(fd, when=termios.TCSAFLUSH):\n"
+                "    seen.append(when)\n"
+                "    orig_setraw(fd, when=when)\n"
+                "    os.kill(os.getpid(), signal.SIGTERM)\n"
+                "tty.setraw=wrapped_setraw\n"
+                "try:\n"
+                f"    sf.run_picker(cwd={str(self.project)!r},gemini_home={str(self.home)!r},state_root={str(self.state)!r})\n"
+                "finally:\n"
+                "    sys.stderr.write('SETRAW_WHEN=' + repr(seen) + '\\n')\n"
+                "    sys.stderr.flush()\n"
+            )
+            proc = subprocess.Popen(
+                [sys.executable, "-B", "-c", sigterm_harness],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                cwd=self.project,
+                env=self.env,
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + 5.0
+            while proc.poll() is None and time.monotonic() < deadline:
+                if select.select([master], [], [], 0.05)[0]:
+                    try:
+                        chunk = os.read(master, 65536)
+                        if chunk:
+                            output += chunk
+                    except OSError:
+                        pass
+            self.assertEqual(proc.wait(timeout=2), 128 + signal.SIGTERM)
+            while select.select([master], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(master, 65536)
+                    if not chunk:
+                        break
+                    output += chunk
+                except OSError:
+                    break
+            self.assertEqual(termios.tcgetattr(slave), old)
+            self.assertIn(f"SETRAW_WHEN=[{termios.TCSANOW}]", output.decode("utf-8", errors="replace"))
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+            os.close(slave)
+            os.close(master)
+
+        # Pre-typed Enter written before tty.setraw must not be flushed/discarded by TCSAFLUSH.
+        pretyped_harness = (
+            "import os,sys,termios,tty\n"
+            f"sys.path.insert(0,{str(HERE)!r})\n"
+            "import agy_session_filter as sf\n"
+            "orig_setraw=tty.setraw\n"
+            "def wrapped_setraw(fd, when=termios.TCSAFLUSH):\n"
+            "    os.write(int(os.environ['PRETYPE_MASTER']), b'\\r')\n"
+            "    return orig_setraw(fd, when=when)\n"
+            "tty.setraw=wrapped_setraw\n"
+            f"cid=sf.run_picker(cwd={str(self.project)!r},gemini_home={str(self.home)!r},state_root={str(self.state)!r})\n"
+            "print('PICKED=' + str(cid), flush=True)\n"
+        )
+        m2, s2 = pty.openpty()
+        p2 = None
+        try:
+            env2 = dict(self.env, PRETYPE_MASTER=str(m2))
+            p2 = subprocess.Popen(
+                [sys.executable, "-B", "-c", pretyped_harness],
+                stdin=s2,
+                stdout=s2,
+                stderr=s2,
+                cwd=self.project,
+                env=env2,
+                pass_fds=(m2,),
+                start_new_session=True,
+            )
+            out2 = b""
+            dl2 = time.monotonic() + 5.0
+            while p2.poll() is None and time.monotonic() < dl2:
+                if select.select([m2], [], [], 0.05)[0]:
+                    try:
+                        chunk = os.read(m2, 65536)
+                        if chunk:
+                            out2 += chunk
+                    except OSError:
+                        pass
+            self.assertEqual(p2.wait(timeout=2), 0)
+            while select.select([m2], [], [], 0.05)[0]:
+                try:
+                    chunk = os.read(m2, 65536)
+                    if not chunk:
+                        break
+                    out2 += chunk
+                except OSError:
+                    break
+            self.assertIn("PICKED=main-1111", ESC_RE.sub("", out2.decode("utf-8", errors="replace")))
+        finally:
+            if p2 is not None and p2.poll() is None:
+                try:
+                    os.killpg(p2.pid, signal.SIGTERM)
+                except OSError:
+                    p2.terminate()
+                try:
+                    p2.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(p2.pid, signal.SIGKILL)
+                    except OSError:
+                        p2.kill()
+                    try:
+                        p2.wait(timeout=2)
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
+            os.close(s2)
+            os.close(m2)
+
+    def test_run_picker_sigterm_on_full_blocked_pty_exits_promptly(self):
+        for i in range(40):
+            self.add(f"main-{i:02}", title=f"Blocked PTY Session {i:02} " + "X" * 160)
+            self.add(f"branch-{i:02}", title=f"Blocked PTY Branch {i:02} [branch] " + "Y" * 160)
+
+        master, slave = pty.openpty()
+        proc = None
+        try:
+            old = termios.tcgetattr(slave)
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 200, 0, 0))
+            os.set_blocking(master, False)
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SCRIPT),
+                    "pick",
+                    "--gemini-home",
+                    str(self.home),
+                    "--state-root",
+                    str(self.state),
+                    "--cwd",
+                    str(self.project),
+                ],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                cwd=self.project,
+                env=self.env,
+                start_new_session=True,
+            )
+            output = b""
+            deadline = time.monotonic() + 5.0
+            while b"\x1b[H\x1b[2J" not in output and time.monotonic() < deadline:
+                if select.select([master], [], [], 0.02)[0]:
+                    try:
+                        chunk = os.read(master, 65536)
+                        if chunk:
+                            output += chunk
+                    except (BlockingIOError, OSError):
+                        pass
+                if proc.poll() is not None:
+                    break
+            self.assertIn(b"\x1b[H\x1b[2J", output)
+
+            # Stop reading from master and drive redraws until slave PTY output queue is full.
+            fill_deadline = time.monotonic() + 3.0
+            while time.monotonic() < fill_deadline and select.select([], [slave], [], 0)[1]:
+                if select.select([], [master], [], 0.02)[1]:
+                    try:
+                        os.write(master, b"\t")
+                    except (BlockingIOError, OSError):
+                        break
+                time.sleep(0.02)
+            self.assertEqual(select.select([], [slave], [], 0)[1], [])
+
+            start = time.monotonic()
+            os.kill(proc.pid, signal.SIGTERM)
+            rc = proc.wait(timeout=1.0)
+            elapsed = time.monotonic() - start
+            self.assertEqual(rc, 128 + signal.SIGTERM)
+            self.assertLess(elapsed, 1.0)
+            self.assertEqual(termios.tcgetattr(slave), old)
+            self.assertTrue(os.get_blocking(slave))
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=2)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+            os.close(slave)
+            os.close(master)
+
+    def test_pick_relative_project_resolves_against_cwd(self):
+        work = self.root / "work"
+        repo = work / "repo"
+        (repo / ".git").mkdir(parents=True)
+        decoy_repo = self.other / "repo"
+        (decoy_repo / ".git").mkdir(parents=True)
+
+        prev_cwd = os.getcwd()
+        os.chdir(self.other)
+        self.addCleanup(os.chdir, prev_cwd)
+
+        self.add("work-repo-main", title="Work Repo Session", workspace_uris=json.dumps([repo.as_uri()]))
+        self.add("decoy-repo-main", title="Decoy Repo Session", workspace_uris=json.dumps([decoy_repo.as_uri()]))
+        self.add("remote-proj-main", title="Remote Project Session", project_id="remote-proj", workspace_uris="[]")
+
+        proc = self._track_pty(
+            PTYProcess(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SCRIPT),
+                    "pick",
+                    "--gemini-home",
+                    str(self.home),
+                    "--state-root",
+                    str(self.state),
+                    "--cwd",
+                    str(work),
+                    "--project",
+                    "repo",
+                ],
+                self.other,
+                self.env,
+            )
+        )
+        rows = proc.rows()
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn("Work Repo Session", rows[0])
+        self.assertNotIn("Decoy Repo Session", proc.frame())
+        proc.send(b"\r")
+        proc.close()
+        self._cleanups.pop()
+        self.assertEqual(proc.proc.returncode, 0)
+        self.assertIn("work-repo-main", proc.frame())
+
+        remote_proc = self._track_pty(
+            PTYProcess(
+                [
+                    sys.executable,
+                    "-B",
+                    str(SCRIPT),
+                    "pick",
+                    "--gemini-home",
+                    str(self.home),
+                    "--state-root",
+                    str(self.state),
+                    "--cwd",
+                    str(work),
+                    "--project",
+                    "remote-proj",
+                ],
+                self.other,
+                self.env,
+            )
+        )
+        remote_rows = remote_proc.rows()
+        self.assertEqual(len(remote_rows), 1, remote_rows)
+        self.assertIn("Remote Project Session", remote_rows[0])
+        remote_proc.send(b"\r")
+        remote_proc.close()
+        self._cleanups.pop()
+        self.assertEqual(remote_proc.proc.returncode, 0)
+        self.assertIn("remote-proj-main", remote_proc.frame())
+
+    def test_pty_process_fails_on_hung_child_and_bounded_send_without_masking_failures(self):
+        hung_script = (
+            "import signal,sys,time\n"
+            "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "sys.stdout.write('\\x1b[H\\x1b[2J')\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(30)\n"
+        )
+        hung_proc = PTYProcess([sys.executable, "-B", "-c", hung_script], self.project, self.env, grace_timeout=0.15, term_timeout=0.15)
+        with self.assertRaisesRegex(AssertionError, "PTY child did not exit cleanly and required forced kill"):
+            hung_proc.close()
+        self.assertTrue(hung_proc.forced_kill)
+        self.assertIsNotNone(hung_proc.proc.poll())
+        self.assertIsNone(hung_proc.master)
+        self.assertIsNone(hung_proc.slave)
+        hung_proc.close()  # idempotent even after forced kill
+
+        # Bounded non-blocking write times out instead of hanging when slave never reads stdin.
+        blocked_script = (
+            "import signal,sys,time,tty\n"
+            "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+            "tty.setraw(0)\n"
+            "sys.stdout.write('\\x1b[H\\x1b[2J')\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(30)\n"
+        )
+        blocked_proc = PTYProcess([sys.executable, "-B", "-c", blocked_script], self.project, self.env, grace_timeout=0.1, term_timeout=0.1)
+        try:
+            start = time.monotonic()
+            with self.assertRaisesRegex(AssertionError, "PTY write timed out"):
+                blocked_proc.send(b"x" * 65536, timeout=0.2)
+            self.assertLess(time.monotonic() - start, 2.0)
+        finally:
+            blocked_proc.close(check=False)
+
+        # Verify tracked cleanup fails on hung child if test body passed,
+        # and does not mask/duplicate failures if test body already failed.
+        outer = self
+
+        class InnerHungTests(Fixture):
+            sf = outer.sf
+
+            def test_hung_cleanup_fails(self):
+                self._track_pty(
+                    PTYProcess(
+                        [sys.executable, "-B", "-c", hung_script],
+                        outer.project,
+                        outer.env,
+                        grace_timeout=0.15,
+                        term_timeout=0.15,
+                    )
+                )
+
+            def test_earlier_failure_not_masked(self):
+                self._track_pty(
+                    PTYProcess(
+                        [sys.executable, "-B", "-c", hung_script],
+                        outer.project,
+                        outer.env,
+                        grace_timeout=0.15,
+                        term_timeout=0.15,
+                    )
+                )
+                self.fail("earlier test failure")
+
+        res_hung = unittest.TestResult()
+        InnerHungTests("test_hung_cleanup_fails").run(res_hung)
+        self.assertEqual(len(res_hung.failures), 1)
+        self.assertEqual(len(res_hung.errors), 0)
+        self.assertIn("PTY child did not exit cleanly and required forced kill", res_hung.failures[0][1])
+
+        res_masked = unittest.TestResult()
+        InnerHungTests("test_earlier_failure_not_masked").run(res_masked)
+        self.assertEqual(len(res_masked.failures), 1)
+        self.assertEqual(len(res_masked.errors), 0)
+        self.assertIn("earlier test failure", res_masked.failures[0][1])
+        self.assertNotIn("required forced kill", res_masked.failures[0][1])
+
+        # Verify Python 3.10 _outcome.errors tuples containing (test, None) are not counted as failures.
+        def make_py310_outcome(errors):
+            return SimpleNamespace(
+                result=SimpleNamespace(failures=[], errors=[]),
+                errors=list(errors),
+                expectedFailure=None,
+                success=True,
+                testPartExecutor=lambda *_a, **_kw: nullcontext(),
+            )
+
+        mock_case = InnerHungTests("test_hung_cleanup_fails")
+        mock_case._outcome = make_py310_outcome([(mock_case, None), (mock_case, None)])
+        self.assertEqual(mock_case._outcome_failure_count(), 0)
+        mock_case._outcome.errors.append((mock_case, (AssertionError, AssertionError("boom"), None)))
+        self.assertEqual(mock_case._outcome_failure_count(), 1)
+
+        clean_spy = mock.Mock()
+        mock_case._outcome = make_py310_outcome([(mock_case, None)])
+        mock_case._cleanups = []
+        mock_case._track_pty(clean_spy)
+        mock_case._outcome.errors.append((mock_case, None))
+        mock_case.doCleanups()
+        clean_spy.close.assert_called_once_with(check=True)
+
+        fail_spy = mock.Mock()
+        mock_case._outcome = make_py310_outcome([(mock_case, None)])
+        mock_case._cleanups = []
+        mock_case._track_pty(fail_spy)
+        mock_case._outcome.errors.append((mock_case, (AssertionError, AssertionError("boom"), None)))
+        mock_case.doCleanups()
+        fail_spy.close.assert_called_once_with(check=False)
 
 
 if __name__ == "__main__":

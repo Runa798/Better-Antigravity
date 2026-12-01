@@ -48,7 +48,7 @@ class TaskContinuityFixture(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="agy_task_test_")
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
-        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True, timeout=15)
         (self.repo / "product.txt").write_text("before\n", encoding="utf-8")
         (self.repo / "check.py").write_text(
             "from pathlib import Path\n"
@@ -57,11 +57,12 @@ class TaskContinuityFixture(unittest.TestCase):
             "raise SystemExit(0 if p == 'approved\\n' else 1)\n",
             encoding="utf-8",
         )
-        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True, timeout=15)
         subprocess.run(
             ["git", "-C", str(self.repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
              "commit", "-qm", "init"],
             check=True,
+            timeout=15,
         )
 
     def run_cli(self, verb: str, payload: dict | None = None, timeout: float = 10.0) -> tuple[int, dict]:
@@ -81,7 +82,7 @@ class TaskContinuityFixture(unittest.TestCase):
         return {"expectedTaskId": task_id, "expectedRev": rev, "owner": owner}
 
     def run_check_and_write(self, ticket: dict, use_output_path: bool = True) -> int:
-        out = subprocess.run(ticket["argv"], cwd=self.repo, text=True, capture_output=True)
+        out = subprocess.run(ticket["argv"], cwd=self.repo, text=True, capture_output=True, timeout=15)
         ev_path = self.repo / ticket["evidencePath"]
         ev_path.parent.mkdir(parents=True, exist_ok=True)
         res = {
@@ -442,20 +443,32 @@ class OwnershipAndLifecycleTests(TaskContinuityFixture):
         _, task = self.run_cli("start", make_value())
         tid, rev = task["taskId"], task["rev"]
         results: list[tuple[int, dict]] = []
+        errors: list[tuple[int, BaseException]] = []
         barrier = threading.Barrier(4)
         lock = threading.Lock()
 
         def worker(idx: int):
-            barrier.wait()
-            res = self.run_cli("progress", self.guard(tid, rev) | {"phase": f"worker-{idx}"})
-            with lock:
-                results.append(res)
+            try:
+                barrier.wait(timeout=10)
+                res = self.run_cli("progress", self.guard(tid, rev) | {"phase": f"worker-{idx}"})
+                with lock:
+                    results.append(res)
+            except BaseException as exc:
+                try:
+                    barrier.abort()
+                except Exception:
+                    pass
+                with lock:
+                    errors.append((idx, exc))
 
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
         for th in threads:
             th.start()
         for th in threads:
-            th.join()
+            th.join(timeout=15)
+        for th in threads:
+            self.assertFalse(th.is_alive(), "worker thread timed out")
+        self.assertEqual(errors, [], f"worker errors: {errors}")
 
         winners = [r for code, r in results if code == 0 and r.get("ok")]
         losers = [r for code, r in results if code == 1]
@@ -510,11 +523,12 @@ class OwnershipAndLifecycleTests(TaskContinuityFixture):
         _, t3 = self.run_cli("prepare", self.guard(task3["taskId"], task3["rev"]) | {"check": "accept"})
         self.assertEqual(self.run_check_and_write(t3), 0)
         _, rec3 = self.run_cli("record", self.guard(task3["taskId"], t3["rev"]) | {"ticketId": t3["ticketId"]})
-        subprocess.run(["git", "-C", str(self.repo), "add", "product.txt"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "add", "product.txt"], check=True, timeout=15)
         subprocess.run(
             ["git", "-C", str(self.repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
              "commit", "-qm", "advance head"],
             check=True,
+            timeout=15,
         )
         _, fin_bad_head = self.run_cli("finish", self.guard(task3["taskId"], rec3["rev"]))
         self.assertFalse(fin_bad_head["ok"])
@@ -565,11 +579,12 @@ class TicketAndEvidenceTests(TaskContinuityFixture):
         report_path.write_text('{"old": true}\n', encoding="utf-8")
         old_log = self.repo / "historical.log"
         old_log.write_text("earlier pass\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.repo), "add", report_rel, "historical.log"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "add", report_rel, "historical.log"], check=True, timeout=15)
         subprocess.run(
             ["git", "-C", str(self.repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
              "commit", "-qm", "add preexisting report"],
             check=True,
+            timeout=15,
         )
 
         val = make_value(
@@ -822,11 +837,12 @@ class TicketAndEvidenceTests(TaskContinuityFixture):
             "raise SystemExit(0 if p == 'approved\\n' else 1)\n",
             encoding="utf-8",
         )
-        subprocess.run(["git", "-C", str(self.repo), "add", "src/product.txt", "check.py"], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "add", "src/product.txt", "check.py"], check=True, timeout=15)
         subprocess.run(
             ["git", "-C", str(self.repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
              "commit", "-qm", "add src input"],
             check=True,
+            timeout=15,
         )
 
         # Preserve absent semantics for trailing-slash vs non-trailing-slash inputs
@@ -1126,14 +1142,23 @@ class CompatibilityAndOpsTests(TaskContinuityFixture):
             self.assertLess(elapsed, 3.0)
 
             # Release lock shortly after launching so retry succeeds
+            release_errors: list[BaseException] = []
+
             def release_soon():
-                time.sleep(0.1)
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                try:
+                    time.sleep(0.1)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except BaseException as exc:
+                    release_errors.append(exc)
 
             th = threading.Thread(target=release_soon)
             th.start()
-            code2, res2 = self.run_cli("progress", self.guard(task["taskId"], task["rev"]) | {"phase": "retried"}, timeout=5.0)
-            th.join()
+            try:
+                code2, res2 = self.run_cli("progress", self.guard(task["taskId"], task["rev"]) | {"phase": "retried"}, timeout=5.0)
+            finally:
+                th.join(timeout=10)
+            self.assertFalse(th.is_alive(), "release_soon thread timed out")
+            self.assertEqual(release_errors, [], f"release_soon errors: {release_errors}")
             self.assertEqual(code2, 0, res2)
             self.assertTrue(res2["ok"], res2)
         finally:

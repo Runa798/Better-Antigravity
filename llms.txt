@@ -30,6 +30,9 @@ python3 install.py install --preset inline-scroll --with-shell-wrapper
 # Or minimal install without presets or shell wrapper
 python3 install.py install
 
+# Upgrading from a legacy agy-kit install (replaces verified legacy links and cleans old rc alias block)
+python3 install.py install --preset inline-scroll --with-shell-wrapper --adopt-legacy
+
 # 2. If ~/.local/bin was not previously on PATH, reload shell first:
 #    export PATH="$HOME/.local/bin:$PATH"   (or source ~/.bashrc / ~/.zshrc)
 # 3. Verify installation health (human-readable or JSON with top-level "complete": bool)
@@ -66,7 +69,7 @@ agy-sessions show <id-or-prefix> --json        # Inspect full ID, children, DB &
 agy-sessions tag <id-or-prefix> branch         # Set isolated override (use "auto" to clear)
 ```
 
-If `--with-shell-wrapper` is enabled, interactive `agy resume`, `agy -r`, and `agy --resume` without an explicit ID route to the 4-tier picker; pass `--native` to bypass directly to stock `agy`.
+If `--with-shell-wrapper` is enabled, interactive `agy resume`, `agy -r`, and `agy --resume` without an explicit ID route to the 4-tier picker (`--remote-agent --project <name>` passes `--project` straight through to native `agy`); pass `--native` to bypass directly to stock `agy`. For deleting or compacting saved conversations on disk (`agy` 1.5.19+), use `agy conversations list`, `agy conversations clean --dry-run`, and `agy conversations compact --dry-run`.
 
 ## Task Continuity (`/agy-task`) Commands
 

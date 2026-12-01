@@ -285,7 +285,7 @@ def get_preset_state(state_root: Path, settings_path: Path | None = None) -> dic
     data = read_json_object(state_file)
     if settings_path is not None and "settings_path" in data:
         recorded = data.get("settings_path")
-        if not isinstance(recorded, str) or Path(recorded).resolve() != Path(settings_path).resolve():
+        if not isinstance(recorded, str) or Path(recorded).expanduser().resolve() != Path(settings_path).expanduser().resolve():
             raise PresetError(f"preset-state belongs to different settings_path: {recorded} != {settings_path}")
     return data
 
@@ -330,7 +330,7 @@ def _sync_manifest_statusline_hash(
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
             continue
-        if Path(entry["path"]).resolve() == cfg_resolved and entry.get("installed_sha256") == old_sha:
+        if Path(entry["path"]).expanduser().resolve() == cfg_resolved and entry.get("installed_sha256") == old_sha:
             entry["installed_sha256"] = new_sha
             changed = True
     if changed:
@@ -662,6 +662,10 @@ def rollback_preset(
             powerline_dir / "statusline.config.json" if powerline_dir else None
         )
         if cfg_path is not None:
+            if powerline_dir is not None and cfg_path.expanduser().parent.resolve() != powerline_dir.resolve():
+                raise PresetError(
+                    f"statusline theme backup path differs from powerline_dir: {cfg_path.parent.resolve()} != {powerline_dir.resolve()}"
+                )
             validate_regular_file(cfg_path)
             if cfg_path.exists():
                 cfg = read_json_object(cfg_path)

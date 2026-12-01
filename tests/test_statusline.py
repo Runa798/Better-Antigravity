@@ -98,9 +98,9 @@ class StatuslineFixture(unittest.TestCase):
             db.execute("DELETE FROM steps")
             db.executemany("INSERT INTO steps VALUES(?,15,?)", enumerate(steps))
 
-    def cli(self, payload=None, raw=None, env=None):
+    def cli(self, payload=None, raw=None, env=None, script: Path | None = None):
         result = subprocess.run(
-            [sys.executable, "-S", str(METRICS)],
+            [sys.executable, "-S", str(script or METRICS)],
             input=json.dumps(payload) if raw is None else raw,
             capture_output=True,
             text=True,
@@ -267,6 +267,182 @@ class MetricsTests(StatuslineFixture):
         alt_env = dict(env, BETTER_AGY_GEMINI_HOME=str(alt_home), HOME=str(self.root / "empty-home"))
         self.assertIn("50/50 t/s", self.cli({"conversation_id": CID}, env=alt_env))
 
+    def test_better_agy_gemini_home_vs_legacy_gemini_home_semantics(self):
+        base_env = dict(self.env, HOME=str(self.root / "empty-home"))
+        base_env.pop("AGY_CONVERSATIONS_DIR", None)
+        base_env.pop("BETTER_AGY_GEMINI_HOME", None)
+        base_env.pop("GEMINI_HOME", None)
+
+        # 1. Path ending in .gemini:
+        #    - BETTER_AGY_GEMINI_HOME treats it as parent dir -> <base>/.gemini/antigravity-cli/conversations
+        #    - Legacy GEMINI_HOME keeps .gemini basename heuristic -> <base>/antigravity-cli/conversations
+        dot_gemini = self.root / "custom" / ".gemini"
+        better_db = dot_gemini / ".gemini/antigravity-cli/conversations" / f"{CID}.db"
+        legacy_db = dot_gemini / "antigravity-cli/conversations" / f"{CID}.db"
+        self.database([step(out=100)], db_path=better_db)   # 50/50 t/s
+        self.database([step(out=200)], db_path=legacy_db)   # 100/100 t/s
+
+        with mock.patch.object(
+            metrics, "CONVERSATIONS_DIR", metrics._DEFAULT_CONVERSATIONS_DIR
+        ):
+            with mock.patch.dict(
+                os.environ,
+                {"BETTER_AGY_GEMINI_HOME": str(dot_gemini)},
+                clear=True,
+            ):
+                self.assertEqual(metrics.resolve_conversations_dir(), str(better_db.parent))
+
+            with mock.patch.dict(
+                os.environ,
+                {"GEMINI_HOME": str(dot_gemini)},
+                clear=True,
+            ):
+                self.assertEqual(metrics.resolve_conversations_dir(), str(legacy_db.parent))
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "BETTER_AGY_GEMINI_HOME": str(dot_gemini),
+                    "GEMINI_HOME": str(self.root / "ignored"),
+                },
+                clear=True,
+            ):
+                self.assertEqual(metrics.resolve_conversations_dir(), str(better_db.parent))
+
+        self.assertIn(
+            "50/50 t/s",
+            self.cli(
+                {"conversation_id": CID},
+                env=dict(base_env, BETTER_AGY_GEMINI_HOME=str(dot_gemini)),
+            ),
+        )
+        self.assertIn(
+            "100/100 t/s",
+            self.cli(
+                {"conversation_id": CID},
+                env=dict(base_env, GEMINI_HOME=str(dot_gemini)),
+            ),
+        )
+
+        # 2. Directory containing antigravity-cli (without .gemini):
+        #    - BETTER_AGY_GEMINI_HOME still appends .gemini/antigravity-cli/conversations
+        #    - Legacy GEMINI_HOME uses existing antigravity-cli/conversations
+        legacy_root = self.root / "legacy-root"
+        legacy_root_direct_db = legacy_root / "antigravity-cli/conversations" / f"{CID}.db"
+        self.database([step(out=200)], db_path=legacy_root_direct_db)  # 100/100 t/s
+        self.assertIn(
+            "100/100 t/s",
+            self.cli(
+                {"conversation_id": CID},
+                env=dict(base_env, GEMINI_HOME=str(legacy_root)),
+            ),
+        )
+        legacy_root_nested_db = legacy_root / ".gemini/antigravity-cli/conversations" / f"{CID}.db"
+        self.database([step(out=300)], db_path=legacy_root_nested_db)  # 150/150 t/s
+        self.assertIn(
+            "150/150 t/s",
+            self.cli(
+                {"conversation_id": CID},
+                env=dict(base_env, GEMINI_HOME=str(legacy_root)),
+            ),
+        )
+
+        better_root = self.root / "better-root"
+        (better_root / "antigravity-cli").mkdir(parents=True)
+        better_root_nested_db = better_root / ".gemini/antigravity-cli/conversations" / f"{CID}.db"
+        self.database([step(out=100)], db_path=better_root_nested_db)  # 50/50 t/s
+        with mock.patch.object(
+            metrics, "CONVERSATIONS_DIR", metrics._DEFAULT_CONVERSATIONS_DIR
+        ):
+            with mock.patch.dict(
+                os.environ,
+                {"BETTER_AGY_GEMINI_HOME": str(better_root)},
+                clear=True,
+            ):
+                self.assertEqual(
+                    metrics.resolve_conversations_dir(),
+                    str(better_root_nested_db.parent),
+                )
+        self.assertIn(
+            "50/50 t/s",
+            self.cli(
+                {"conversation_id": CID},
+                env=dict(base_env, BETTER_AGY_GEMINI_HOME=str(better_root)),
+            ),
+        )
+
+    def test_gemini_home_symlink_dotdot_uses_os_traversal(self):
+        real_parent = self.root / "real-parent"
+        (real_parent / "sub").mkdir(parents=True)
+        real_db = real_parent / ".gemini/antigravity-cli/conversations" / f"{CID}.db"
+        self.database([step(out=200)], db_path=real_db)  # 100/100 t/s
+
+        wrong_parent = self.root / "wrong-parent"
+        wrong_parent.mkdir()
+        wrong_db = wrong_parent / ".gemini/antigravity-cli/conversations" / f"{CID}.db"
+        self.database([step(out=100)], db_path=wrong_db)  # 50/50 t/s
+        (wrong_parent / "link").symlink_to(
+            real_parent / "sub", target_is_directory=True
+        )
+
+        base_env = dict(self.env, HOME=str(self.root / "empty-home"))
+        base_env.pop("AGY_CONVERSATIONS_DIR", None)
+        base_env.pop("BETTER_AGY_GEMINI_HOME", None)
+        base_env.pop("GEMINI_HOME", None)
+
+        symlink_dotdot = wrong_parent / "link" / ".."
+        for raw_home in (str(symlink_dotdot), str(symlink_dotdot) + os.sep):
+            with self.subTest(raw_home=raw_home):
+                with mock.patch.object(
+                    metrics, "CONVERSATIONS_DIR", metrics._DEFAULT_CONVERSATIONS_DIR
+                ):
+                    with mock.patch.dict(
+                        os.environ,
+                        {"BETTER_AGY_GEMINI_HOME": raw_home},
+                        clear=True,
+                    ):
+                        resolved = metrics.resolve_conversations_dir()
+                        self.assertEqual(
+                            resolved,
+                            str(symlink_dotdot / ".gemini/antigravity-cli/conversations"),
+                        )
+                        self.assertEqual(Path(resolved).resolve(), real_db.parent.resolve())
+                out = self.cli(
+                    {"conversation_id": CID},
+                    env=dict(base_env, BETTER_AGY_GEMINI_HOME=raw_home),
+                )
+                self.assertIn("100/100 t/s", out)
+                self.assertNotIn("50/50 t/s", out)
+
+        # Legacy GEMINI_HOME also preserves OS symlink/.. traversal and trailing-slash .gemini detection
+        legacy_out = self.cli(
+            {"conversation_id": CID},
+            env=dict(base_env, GEMINI_HOME=str(symlink_dotdot)),
+        )
+        self.assertIn("100/100 t/s", legacy_out)
+        self.assertNotIn("50/50 t/s", legacy_out)
+
+        dot_gemini = self.root / "slash-dot-gemini" / ".gemini"
+        dot_gemini_db = dot_gemini / "antigravity-cli/conversations" / f"{CID}.db"
+        self.database([step(out=300)], db_path=dot_gemini_db)  # 150/150 t/s
+        self.assertIn(
+            "150/150 t/s",
+            self.cli(
+                {"conversation_id": CID},
+                env=dict(base_env, GEMINI_HOME=str(dot_gemini) + os.sep),
+            ),
+        )
+
+        # Removing the OS-traversed DB must hide metrics rather than falling back to wrong_parent
+        real_db.unlink()
+        self.assertEqual(
+            self.cli(
+                {"conversation_id": CID},
+                env=dict(base_env, BETTER_AGY_GEMINI_HOME=str(symlink_dotdot)),
+            ),
+            "",
+        )
+
     def test_malformed_metadata_missing_and_corrupt_db_are_tolerated(self):
         for body in (b"\x00", b"\x4a\xff", b"\x4a\x02\x08", b"\xff" * 20, b""):
             self.database([body])
@@ -284,6 +460,71 @@ class MetricsTests(StatuslineFixture):
             db.execute("INSERT INTO steps VALUES(100,15,NULL)")
             db.execute("INSERT INTO steps VALUES(101,15,'text')")
         self.assertEqual(metrics.compute_metrics({"conversation_id": CID}), ("50/50 t/s", "80%"))
+
+    def test_language_priority_config_overrides_locale_and_env_overrides_config(self):
+        self.database([step()])
+        runtime = self.root / "runtime"
+        runtime.mkdir()
+        runtime_metrics = runtime / "metrics.py"
+        shutil.copy2(METRICS, runtime_metrics)
+        cfg_path = runtime / "statusline.config.json"
+
+        base_env = dict(self.env)
+        for key in ("BETTER_AGY_LANG", "LC_ALL", "LANG"):
+            base_env.pop(key, None)
+
+        payload = {"conversation_id": CID, "terminal_width": 150}
+
+        # 1. Explicit config "en" beats LANG / LC_ALL = zh_CN.UTF-8
+        cfg_path.write_text(json.dumps({"language": "en"}), encoding="utf-8")
+        zh_locale_env = dict(base_env, LANG="zh_CN.UTF-8", LC_ALL="zh_CN.UTF-8")
+        out_en = self.cli(payload, env=zh_locale_env, script=runtime_metrics)
+        self.assertEqual(out_en, "⚡ 50/50 t/s · 🎯 Cache: 80%\n")
+
+        # 2. BETTER_AGY_LANG overrides config "en"
+        override_zh_env = dict(zh_locale_env, BETTER_AGY_LANG="zh-CN")
+        out_zh = self.cli(payload, env=override_zh_env, script=runtime_metrics)
+        self.assertEqual(out_zh, "⚡ 50/50 t/s · 🎯 缓存: 80%\n")
+
+        # 3. Explicit config "zh-CN" beats English locale, and BETTER_AGY_LANG="en" overrides it
+        cfg_path.write_text(json.dumps({"language": "zh-CN"}), encoding="utf-8")
+        en_locale_env = dict(base_env, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+        self.assertEqual(
+            self.cli(payload, env=en_locale_env, script=runtime_metrics),
+            "⚡ 50/50 t/s · 🎯 缓存: 80%\n",
+        )
+        self.assertEqual(
+            self.cli(payload, env=dict(en_locale_env, BETTER_AGY_LANG="en"), script=runtime_metrics),
+            "⚡ 50/50 t/s · 🎯 Cache: 80%\n",
+        )
+        self.assertEqual(
+            self.cli(payload, env=dict(en_locale_env, BETTER_AGY_LANG="auto"), script=runtime_metrics),
+            "⚡ 50/50 t/s · 🎯 缓存: 80%\n",
+        )
+
+        # 4. Empty, missing, "auto", or invalid config falls back to LC_ALL / LANG
+        for cfg_text in ('{"language": ""}', "{}", '{"language": "auto"}', "{invalid"):
+            with self.subTest(cfg_text=cfg_text):
+                cfg_path.write_text(cfg_text, encoding="utf-8")
+                self.assertEqual(
+                    self.cli(payload, env=dict(base_env, LANG="zh_CN.UTF-8"), script=runtime_metrics),
+                    "⚡ 50/50 t/s · 🎯 缓存: 80%\n",
+                )
+                self.assertEqual(
+                    self.cli(payload, env=dict(base_env, LC_ALL="C", LANG="zh_CN.UTF-8"), script=runtime_metrics),
+                    "⚡ 50/50 t/s · 🎯 Cache: 80%\n",
+                )
+                self.assertEqual(
+                    self.cli(payload, env=dict(base_env, LANG="en_US.UTF-8"), script=runtime_metrics),
+                    "⚡ 50/50 t/s · 🎯 Cache: 80%\n",
+                )
+
+        # 5. Template config stays untouched with language=en and exec interval=2
+        template_cfg = json.loads((ROOT / "statusline/statusline.config.json").read_text(encoding="utf-8"))
+        self.assertEqual(template_cfg["language"], "en")
+        exec_widgets = [w for w in template_cfg["widgets"] if w.get("id") == "exec"]
+        self.assertEqual(len(exec_widgets), 1)
+        self.assertEqual(exec_widgets[0]["interval"], 2)
 
 
 class NodeIntegrationTests(StatuslineFixture):
@@ -327,13 +568,13 @@ class NodeIntegrationTests(StatuslineFixture):
             },
         }
 
-    def node(self, payload=None, raw=None):
+    def node(self, payload=None, raw=None, env=None):
         result = subprocess.run(
             [self.node_bin, str(self.runtime / "statusline.js")],
             input=json.dumps(payload or self.payload) if raw is None else raw,
             capture_output=True,
             text=True,
-            env=self.env,
+            env=env or self.env,
             cwd=self.root,
             timeout=10,
         )
@@ -377,6 +618,25 @@ class NodeIntegrationTests(StatuslineFixture):
         result = self.node()
         self.assertTrue(ANSI.sub("", result.stdout).strip())
         self.assertNotIn("t/s", ANSI.sub("", result.stdout))
+
+    def test_node_exec_config_language_overrides_locale_and_env_overrides_config(self):
+        self.database([step()])
+        env_en_cfg = dict(self.env)
+        env_en_cfg.pop("BETTER_AGY_LANG", None)
+        env_en_cfg.pop("LC_ALL", None)
+        env_en_cfg["LANG"] = "zh_CN.UTF-8"
+
+        out_en = ANSI.sub("", self.node(env=env_en_cfg).stdout)
+        self.assertIn("Cache: 80%", out_en)
+        self.assertNotIn("缓存", out_en)
+
+        cache_file = self.runtime / ".exec-cache.json"
+        if cache_file.exists():
+            cache_file.unlink()
+        env_zh_override = dict(env_en_cfg, BETTER_AGY_LANG="zh-CN")
+        out_zh = ANSI.sub("", self.node(env=env_zh_override).stdout)
+        self.assertIn("缓存: 80%", out_zh)
+        self.assertNotIn("Cache:", out_zh)
 
 
 if __name__ == "__main__":

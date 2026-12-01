@@ -4,6 +4,21 @@ All notable changes to **Better Antigravity** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-01
+
+### Fixed
+
+- **macOS Symlinked Path Parity & CI Stability**: Unified logical vs resolved path handling across `install.py`, `presets/presets.py`, `statusline/metrics.py`, and `resume/agy_session_filter.py` when parent directories cross symlinks (`/var -> /private/var`, `/tmp -> /private/tmp`), switched `.git` root discovery to physical-first OS traversal without premature `..` collapse, added `powerline_dir_real` verification across `install`/`uninstall`/`preset`/`sync-config`, bounded PTY writes and cleanup timeouts with non-blocking `termios.TCSANOW` `SIGTERM` teardown, and added `timeout-minutes: 20` to CI jobs.
+- **`doctor` Native `agy` Detection & `uv` Console Scripts**: `_find_native_agy()` no longer skips `--local-bin` (`~/.local/bin`), only skipping repo wrapper paths and symlinks pointing into the repo; `_looks_like_own_console_script_text()` supports both `sys.exit(main())` / `raise SystemExit(main())` and POSIX `uv` Python entrypoint symlinks while keeping shell scripts and external targets untouched.
+- **Custom `--gemini-home` & URI Parity**: `settings_command()` passes `BETTER_AGY_GEMINI_HOME` when `--gemini-home` differs from `$HOME`, `statusline/metrics.py` matches `install.py` parent-of-`.gemini` semantics without premature `normpath`, and `agy_session_filter.py` restricts canonical local matching to local `file:` URIs.
+- **Remote Project & Non-TTY `agy-sessions` Routing**: `resolve_resume_picker_args()` preserves `--project <name>` for native `agy` when `--remote-agent` is used or when `--project` is not `all`/`current`/an existing directory, normalizes relative local `--project` paths against `--cwd` across `pick`/`list`, and routes non-TTY flag invocations of `agy-sessions` to `list`.
+- **Statusline Language Priority**: `statusline/metrics.py` resolves language in priority order `BETTER_AGY_LANG` -> `statusline.config.json["language"]` -> `LC_ALL` / `LANG`; `resolve_language()` treats `BETTER_AGY_LANG=auto` consistently with unset.
+
+### Changed
+
+- **Legacy `agy-kit` Migration (`--adopt-legacy`)**: Added opt-in `--adopt-legacy` flag to `install` to safely replace verified legacy `agy-kit` symlinks, clean `# >>> agy-resume-filter >>>` rc blocks while preserving surrounding CRLF bytes and rejecting modern checkout collisions, and preserve customized `statusline.config.json` (including `null` widgets) across legacy upgrades unless `--reset-statusline-config` is passed.
+- **Session Discovery & Statusline Efficiency**: Optimized `discover_sessions()` to skip unnecessary `transcript_exists` checks and `annotations` scans (with `OSError` fallback), guarded narrow terminal width calculations, deferred optional stdlib imports in `metrics.py`, and adjusted default `exec` widget `interval` from `1`s to `2`s in `statusline/statusline.config.json`.
+
 ## [1.0.0] - 2026-11-30
 
 ### Added

@@ -60,7 +60,7 @@ cd Better-Antigravity
 python3 install.py install --preset inline-scroll --with-shell-wrapper
 ```
 
-Want statusline + session resume tools only without touching UI presets or your shell rc file? Run `python3 install.py install` with no flags.
+Want statusline + session resume tools only without touching UI presets or your shell rc file? Run `python3 install.py install` with no flags. Upgrading from an earlier `agy-kit` checkout? Add `--adopt-legacy` to safely replace legacy wrapper links and clean old `agy-resume-filter` shell aliases.
 
 ### Method C — Ask `agy` to Install It for You
 
