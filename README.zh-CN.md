@@ -203,5 +203,5 @@ better-agy task run status               # 查看当前任务状态与各检查�
 
 - **纯本地只读**：原生 `agy` 数据库一律以 SQLite `mode=ro` 打开；运行时不发出任何网络请求，不采集遥测数据，也从不读取 `antigravity-oauth-token` 或账号凭据。状态目录固定为 `0700`（默认 `~/.local/state/better-agy`，可通过 `BETTER_AGY_STATE_ROOT` 或 `--state-root` 指定），配置与备份文件权限为 `0600`。完整说明见 [`SECURITY.md`](./SECURITY.md)。
 - **开源协议**：**GNU AGPL-3.0-or-later**（详见 [`LICENSE`](./LICENSE)）。
-- **第三方组件声明**：`statusline/statusline.js` 完整保留自 [`wassim-azi/agy-powerline`](https://github.com/wassim-azi/agy-powerline) `v2.0.1`（MIT 协议）。详细版权与许可原文见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+- **第三方组件声明**：`statusline/statusline.js` 基于 [`wassim-azi/agy-powerline`](https://github.com/wassim-azi/agy-powerline) `v2.0.1`（MIT 协议，保留全部上游版权头并包含针对 Antigravity CLI `v1.5.30+` 自动压缩上下文口径的兼容补丁）。详细版权与许可原文见 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
 - **社区声明**：Better Antigravity 是独立的非官方社区项目，专为终端 `agy` CLI 打造，不同于桌面版 IDE 补丁扩展，与 Google 官方无隶属或背书关系。

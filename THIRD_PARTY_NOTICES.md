@@ -2,7 +2,7 @@
 
 Better Antigravity as a whole is licensed under the **GNU Affero General Public License v3.0 or later** (`AGPL-3.0-or-later`). See [`LICENSE`](./LICENSE) for the full license text.
 
-This repository also includes the following third-party open-source component unmodified in binary/bundle form under its original permissive license:
+This repository also includes the following third-party open-source component under its original permissive license:
 
 ## `statusline/statusline.js`
 
@@ -12,7 +12,7 @@ This repository also includes the following third-party open-source component un
 - **Upstream URL**: <https://github.com/wassim-azi/agy-powerline>
 - **License**: MIT License
 
-`statusline/statusline.js` is bundled verbatim from `wassim-azi/agy-powerline` `v2.0.1` with all upstream `SPDX-License-Identifier: MIT` and copyright headers preserved intact. Inside `themes.js`, the upstream bundle also credits community color palettes released under the MIT License (Dracula, Tokyo Night, Catppuccin, Nord, Rosé Pine, and Gruvbox Light).
+`statusline/statusline.js` is derived from `wassim-azi/agy-powerline` `v2.0.1` with a minimal compatibility patch for Antigravity CLI `v1.5.30+` auto-compaction context-window accounting (`resolveContextMetrics` / `resolveContextView` and synchronized `setBundleLines` offsets), while preserving all upstream `SPDX-License-Identifier: MIT` and copyright headers intact. Inside `themes.js`, the upstream bundle also credits community color palettes released under the MIT License (Dracula, Tokyo Night, Catppuccin, Nord, Rosé Pine, and Gruvbox Light).
 
 ### MIT License (Upstream `agy-powerline`)
 

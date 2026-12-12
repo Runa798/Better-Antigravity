@@ -7,7 +7,7 @@
 - `install.py` — Unified CLI engine (`better-agy`) for install, doctor, presets, task skill linking, config sync, and lossless uninstall.
 - `install.sh` — Bootstrap installer supporting `curl | bash` or local execution (defaults to `--preset inline-scroll --with-shell-wrapper`).
 - `pyproject.toml` — Python 3.10+ stdlib-only package metadata registering the `better-agy` console entry point.
-- `statusline/statusline.js` — Upstream `wassim-azi/agy-powerline` v2.0.1 MIT bundle (do not edit).
+- `statusline/statusline.js` — Upstream `wassim-azi/agy-powerline` v2.0.1 MIT bundle with a local `v1.5.30+` context-window accounting compatibility patch (keep `setBundleLines` synchronized if patched).
 - `statusline/metrics.py` — Read-only SQLite + protobuf throughput (`t/s`) and prompt cache hit (`%`) calculator.
 - `statusline/statusline.config.json` — Portable statusline template using `python3 -S ~/.agy-powerline/metrics.py`.
 - `resume/agy_session_filter.py` — 4-tier session classifier (`main`, `branch`, `subagent`, `headless`) and bilingual Raw TTY picker.

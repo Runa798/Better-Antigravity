@@ -638,6 +638,156 @@ class NodeIntegrationTests(StatuslineFixture):
         self.assertIn("缓存: 80%", out_zh)
         self.assertNotIn("Cache:", out_zh)
 
+    def test_node_context_window_compaction_scaling_and_bundle_lines(self):
+        # Verify setBundleLines stays exactly aligned with all bundled modules.
+        bundle_lines = (ROOT / "statusline/statusline.js").read_text(encoding="utf-8").splitlines()
+        actual_offsets = []
+        for idx, line in enumerate(bundle_lines, 1):
+            match = re.match(r'^__files\["([^"]+)"\] = function', line)
+            if match:
+                actual_offsets.append([idx + 1, match.group(1)])
+        declared_match = re.search(r"setBundleLines\((\[.*\])\)", bundle_lines[-2])
+        self.assertIsNotNone(declared_match)
+        self.assertEqual(actual_offsets, json.loads(declared_match.group(1)))
+
+        # Verify v1.5.28, v1.5.30 (active auto-compaction ceiling), custom compactionLimit,
+        # cumulative/uncached fallbacks, and impliedSize < 1 boundaries across layouts.
+        full = 1_048_576
+        cases = [
+            (
+                "v1.5.28-full-window",
+                {
+                    "total_input_tokens": 254_616,
+                    "context_window_size": full,
+                    "used_percentage": (254_616 * 100) / full,
+                    "current_usage": {"input_tokens": 4_610, "cache_read_input_tokens": 254_354},
+                },
+                True,
+                {"id": "context"},
+                "254.6K/1.0M (24.3%) >200k",
+            ),
+            (
+                "v1.5.30-compaction-ceiling",
+                {
+                    "total_input_tokens": 326_977,
+                    "context_window_size": full,
+                    "used_percentage": (326_977 * 100) / 512_000,
+                    "current_usage": {"input_tokens": 3_075, "cache_read_input_tokens": 283_911},
+                },
+                True,
+                {"id": "context"},
+                "327.0K/512.0K (63.9%) >200k",
+            ),
+            (
+                "v1.5.30-post-compaction",
+                {
+                    "total_input_tokens": 60_609,
+                    "context_window_size": full,
+                    "used_percentage": (60_609 * 100) / 512_000,
+                    "current_usage": {"input_tokens": 3_183, "cache_read_input_tokens": 52_533},
+                },
+                False,
+                {"id": "context"},
+                "60.6K/512.0K (11.8%)",
+            ),
+            (
+                "v1.5.30-zero-usage",
+                {
+                    "total_input_tokens": 0,
+                    "context_window_size": full,
+                    "used_percentage": 0,
+                },
+                False,
+                {"id": "context"},
+                "0/1.0M (0.0%)",
+            ),
+            (
+                "v1.5.30-clamped-100",
+                {
+                    "total_input_tokens": 520_000,
+                    "context_window_size": full,
+                    "used_percentage": 100,
+                },
+                True,
+                {"id": "context"},
+                "520.0K/1.0M (100.0%) >200k",
+            ),
+            (
+                "v1.5.30-custom-compaction-limit-no-double-scale",
+                {
+                    "total_input_tokens": 326_977,
+                    "context_window_size": full,
+                    "used_percentage": (326_977 * 100) / 512_000,
+                    "current_usage": {"input_tokens": 3_075, "cache_read_input_tokens": 283_911},
+                },
+                True,
+                {"id": "context", "compactionLimit": 400_000},
+                "327.0K/400.0K (81.7%)",
+            ),
+            (
+                "cumulative-total-input-fallback",
+                {
+                    "total_input_tokens": 450_000,
+                    "context_window_size": 200_000,
+                    "used_percentage": 50,
+                },
+                False,
+                {"id": "context"},
+                "100.0K/200.0K (50.0%)",
+            ),
+            (
+                "uncached-only-total-input-fallback",
+                {
+                    "total_input_tokens": 15_000,
+                    "context_window_size": 200_000,
+                    "used_percentage": 80,
+                    "current_usage": {"input_tokens": 15_000, "cache_read_input_tokens": 150_000},
+                },
+                False,
+                {"id": "context"},
+                "160.0K/200.0K (80.0%)",
+            ),
+            (
+                "implied-size-below-one-clamped-pct",
+                {
+                    "total_input_tokens": 1,
+                    "context_window_size": full,
+                    "used_percentage": 201,
+                },
+                False,
+                {"id": "context"},
+                "1.0M/1.0M (100.0%)",
+            ),
+            (
+                "implied-size-below-one-fractional-input",
+                {
+                    "total_input_tokens": 0.2,
+                    "context_window_size": full,
+                    "used_percentage": 50,
+                },
+                False,
+                {"id": "context"},
+                "524.3K/1.0M (50.0%)",
+            ),
+        ]
+
+        cfg_path = self.runtime / "statusline.config.json"
+        for layout in ("lines", "pills", "classic"):
+            for name, ctx_window, over_200k, widget, expected in cases:
+                with self.subTest(layout=layout, case=name):
+                    cfg_path.write_text(
+                        json.dumps({"layout": layout, "language": "en", "widgets": [widget]}),
+                        encoding="utf-8",
+                    )
+                    payload = {
+                        "model": {"id": "fake-model", "display_name": "FAKE Model"},
+                        "terminal_width": 200,
+                        "context_window": ctx_window,
+                        "exceeds_200k_tokens": over_200k,
+                    }
+                    rendered = ANSI.sub("", self.node(payload=payload).stdout)
+                    self.assertIn(expected, rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

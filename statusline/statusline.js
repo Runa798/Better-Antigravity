@@ -4547,6 +4547,43 @@ function contextUsedPercent(data) {
   return (current * 100) / size;
 }
 
+function resolveContextMetrics(data) {
+  const window = data.context_window;
+  const current = window?.current_usage;
+  const rawPct = contextUsedPercent(data);
+  const contextPct = percent(rawPct);
+  const contextSize = count(window?.context_window_size);
+  const totalInput = count(window?.total_input_tokens);
+  const currentUsageTokens =
+    count(current?.input_tokens) +
+    count(current?.cache_read_input_tokens) +
+    count(current?.cache_creation_input_tokens);
+  const hasExplicitPct =
+    Number.isFinite(finiteNumber(window?.used_percentage)) ||
+    Number.isFinite(finiteNumber(window?.remaining_percentage));
+  // Some clients report only uncached input, or a cumulative session total.
+  const totalInputPlausible =
+    totalInput > 0 && !(currentUsageTokens > 0 && totalInput < currentUsageTokens * 0.5);
+  let effectiveContextSize = contextSize;
+  let usedTokens = contextSize > 0 ? Math.round((contextPct * contextSize) / 100) : currentUsageTokens;
+
+  // agy can report usage against its auto-compaction threshold while still
+  // advertising the full model window. A capped percentage hides that threshold.
+  if (contextSize > 0 && hasExplicitPct && totalInputPlausible && rawPct > 0) {
+    if (rawPct === 100) {
+      if (totalInput <= contextSize) usedTokens = totalInput;
+    } else {
+      const impliedSize = (totalInput * 100) / rawPct;
+      if (impliedSize >= 1 && impliedSize <= contextSize * 1.01) {
+        usedTokens = totalInput;
+        if (impliedSize < contextSize * 0.99) effectiveContextSize = Math.round(impliedSize);
+      }
+    }
+  }
+
+  return { contextPct, contextSize, effectiveContextSize, usedTokens };
+}
+
 // options.readUsage: the live statusline may read conversation metadata and
 // databases; previews use the usage cache and a synthetic sample start time.
 function extractSession(data, config, options = {}) {
@@ -4560,19 +4597,7 @@ function extractSession(data, config, options = {}) {
   if (git && files && gitDetails.branch === git.branch) {
     git.dirty = git.dirty || files.staged + files.modified + files.conflicts > 0;
   }
-  const contextPct = percent(contextUsedPercent(data));
-  const contextSize = count(data.context_window?.context_window_size);
   const current = data.context_window?.current_usage;
-  // Context tokens are the used share of the window, so they always agree with
-  // the percentage next to them: agy's percentage also counts cached tokens and
-  // its own system prompt and tools, which no sum of current_usage reproduces.
-  // Without a window size, count what current_usage lists as in the window.
-  const usedTokens =
-    contextSize > 0
-      ? Math.round((contextPct * contextSize) / 100)
-      : count(current?.input_tokens) +
-        count(current?.cache_read_input_tokens) +
-        count(current?.cache_creation_input_tokens);
   const requestTokens = count(current?.input_tokens) + count(current?.output_tokens);
 
   // RAM is measured here; Antigravity doesn't send it.
@@ -4626,9 +4651,7 @@ function extractSession(data, config, options = {}) {
     username: username || "",
     hostname: hostname || "",
     model: modelName,
-    contextPct,
-    contextSize,
-    usedTokens,
+    ...resolveContextMetrics(data),
     totalTokens,
     inputTokens,
     outputTokens,
@@ -7115,7 +7138,7 @@ function resolveContextView(widget, session) {
   }
 
   return {
-    size: contextSize,
+    size: session?.effectiveContextSize > 0 ? session.effectiveContextSize : contextSize,
     pct: session?.contextPct ?? 0,
     exceeds200k: Boolean(session?.exceeds200k),
   };
@@ -10477,5 +10500,5 @@ function parseRenderOptions(args) {
   }
 }
 };
-__require("statusline.js", "./log").setBundleLines([[26,"shared.js"],[270,"colors.js"],[634,"themes.js"],[1249,"config.js"],[1777,"text-width.js"],[2144,"links.js"],[2448,"formatters.js"],[3119,"git-common.js"],[3472,"git-details.js"],[3759,"git.js"],[4200,"session.js"],[4709,"paths.js"],[5176,"exec.js"],[5746,"powerline.js"],[5955,"widgets.js"],[6860,"widget-style.js"],[7211,"fit.js"],[7438,"log.js"],[7752,"payload-dump.js"],[8011,"usage.js"],[8544,"i18n.js"],[8956,"layouts/lines.js"],[9574,"layouts/pills.js"],[10273,"statusline.js"]]);
+__require("statusline.js", "./log").setBundleLines([[26,"shared.js"],[270,"colors.js"],[634,"themes.js"],[1249,"config.js"],[1777,"text-width.js"],[2144,"links.js"],[2448,"formatters.js"],[3119,"git-common.js"],[3472,"git-details.js"],[3759,"git.js"],[4200,"session.js"],[4732,"paths.js"],[5199,"exec.js"],[5769,"powerline.js"],[5978,"widgets.js"],[6883,"widget-style.js"],[7234,"fit.js"],[7461,"log.js"],[7775,"payload-dump.js"],[8034,"usage.js"],[8567,"i18n.js"],[8979,"layouts/lines.js"],[9597,"layouts/pills.js"],[10296,"statusline.js"]]);
 __require("statusline.js", "./statusline");
